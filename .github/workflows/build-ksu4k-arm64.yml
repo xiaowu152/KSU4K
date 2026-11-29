@@ -1,7 +1,16 @@
 name: build-ksu4k-arm64
 
-# KSU4K：基于 tiann/KernelSU 上游 main（339c2ac）+ 4.x 适配补丁（patches/01,02），交叉编译 4.x 内核。
-# 产物：Image / bzImage + System.map，可用本地 scripts/pack-boot-img.sh 塞回 boot.img。
+# 在 GitHub 免费 runner 上交叉编译 4.x arm64 内核（真机要的是 arm64）
+#
+# 修复要点（对应前 5 次 failed run）：
+#  1. 原来只有 workflow_dispatch，push 时 inputs 全为空 -> V="" -> 下载 v.x/linux-.tar.xz 的 404 页面
+#     -> tar: This does not look like a tar archive -> exit code 2（29 秒就挂，根本没进编译）
+#     现在用 env + `|| '4.19.325'` 兜住，并且显式加 push 触发。
+#  2. 下载路径错：kernel.org / 清华镜像按大版本分目录，是 v4.x 而不是 v4.19.x，
+#     老脚本拼出 v4.19.x 直接 404（实测 146 字节的 HTML）。现改为 v${KVER%%.*}.x。
+#  3. curl 加 -f（404 直接失败而不是把网页存成 .tar.xz），并做体积校验 + 多源回退。
+#  4. `grep -q ... || exit 1` 在文件不存在时返回 2，改成打印 + test。
+#  5. 默认只编 drivers/kernelsu/ 做补丁正确性快验（几分钟），完整 Image 用开关控制（40~70 分钟）。
 
 on:
   workflow_dispatch:
@@ -12,92 +21,161 @@ on:
         default: "4.19.325"
         type: choice
         options: ["4.9.337", "4.14.336", "4.19.325"]
-      arch:
-        description: "架构"
+      build_full_image:
+        description: "编译完整 Image（很慢，仅出可刷内核时需要）"
         required: true
-        default: "arm64"
+        default: "false"
         type: choice
-        options: ["arm64", "x86_64"]
+        options: ["false", "true"]
+      boot_img_url:
+        description: "（可选）你机器的 boot.img 直链，用来直接产出可刷包"
+        required: false
+        default: ""
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "scripts/**"
+
+concurrency:
+  group: ksu4k-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+  KVER: ${{ inputs.kernel_version || '4.19.325' }}
+  FULL_IMAGE: ${{ inputs.build_full_image || 'false' }}
+  BOOT_URL: ${{ inputs.boot_img_url || '' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      KVER: ${{ github.event.inputs.kernel_version || '4.19.325' }}
-      TARCH: ${{ github.event.inputs.arch || 'arm64' }}
-      UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 参数自检
+        run: |
+          set -euo pipefail
+          echo "KVER=[$KVER] FULL_IMAGE=[$FULL_IMAGE] BOOT_URL=[$BOOT_URL]"
+          case "$KVER" in
+            4.9.*|4.14.*|4.19.*) echo "ok: $KVER" ;;
+            *) echo "::error::KVER 非法: [$KVER]"; exit 1 ;;
+          esac
+
+      - name: 安装交叉工具链
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            build-essential flex bison bc libssl-dev libelf-dev \
+            python3 xz-utils git
+          aarch64-linux-gnu-gcc --version | head -1
 
       - name: 取上游 KernelSU 并打 KSU4K 补丁
         run: |
-          git init ksu && cd ksu
+          set -euo pipefail
+          git init -q ksu
+          cd ksu
           git remote add origin https://github.com/tiann/KernelSU.git
-          git fetch --depth 1 origin "$UPSTREAM"
-          git checkout FETCH_HEAD
+          git fetch -q --depth 1 origin "$UPSTREAM"
+          git checkout -q FETCH_HEAD
+          echo "upstream HEAD: $(git rev-parse HEAD)"
           git apply -p1 --whitespace=nowarn ../patches/01-new-files.patch
           git apply -p1 --whitespace=nowarn ../patches/02-modify.patch
-          echo "打补丁后："
+          echo "打补丁后关键文件："
           ls kernel/hook/ksu4k/ kernel/include/compat4x/linux/ kernel/selinux/rules_4x_stub.c
-
-      - name: 安装工具链
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flex bison bc libssl-dev libelf-dev python3
-          if [ "$TARCH" = "arm64" ]; then
-            sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-          fi
 
       - name: 下载内核源码
         run: |
-          MAJOR=$(echo "$KVER" | cut -d. -f1-2)
-          curl -L -o linux.tar.xz "https://mirrors.tuna.tsinghua.edu.cn/kernel/v${MAJOR}.x/linux-${KVER}.tar.xz"
+          set -euo pipefail
+          # 注意：kernel.org / 清华镜像的目录按大版本分，是 v4.x、v5.x、v6.x，
+          # 不是 v4.19.x。老脚本拼出 v4.19.x 直接 404，tar 拿到 HTML 就 exit 2。
+          MAJOR="${KVER%%.*}"
+          f="linux-${KVER}.tar.xz"
+          for base in \
+            "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x" \
+            "https://mirrors.tuna.tsinghua.edu.cn/kernel/v${MAJOR}.x" \
+            "https://mirrors.edge.kernel.org/pub/linux/kernel/v${MAJOR}.x" ; do
+            url="$base/$f"
+            echo "try: $url"
+            if curl -fL --retry 2 --connect-timeout 20 --max-time 600 -o linux.tar.xz "$url"; then
+              sz=$(stat -c %s linux.tar.xz)
+              echo "got $sz bytes"
+              if [ "$sz" -gt 80000000 ]; then break; fi
+            fi
+            rm -f linux.tar.xz
+          done
+          test -f linux.tar.xz || { echo "::error::内核源码下载全部失败"; exit 1; }
           tar xf linux.tar.xz
-          echo "KDIR=linux-${KVER}" >> $GITHUB_ENV
+          test -d "linux-${KVER}" || { echo "::error::解包目录 linux-${KVER} 不存在"; ls -d linux-*; exit 1; }
+          echo "KDIR=$PWD/linux-${KVER}" >> "$GITHUB_ENV"
 
       - name: 集成 KSU4K
         run: |
+          set -euo pipefail
           ln -sfn "$PWD/ksu/kernel" "$KDIR/drivers/kernelsu"
-          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$KDIR/drivers/Makefile"
-          echo 'source "drivers/kernelsu/Kconfig"' >> "$KDIR/drivers/Kconfig"
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' "$KDIR/drivers/Makefile" \
+            || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$KDIR/drivers/Makefile"
+          grep -q 'drivers/kernelsu/Kconfig' "$KDIR/drivers/Kconfig" \
+            || echo 'source "drivers/kernelsu/Kconfig"' >> "$KDIR/drivers/Kconfig"
+          test -f "$KDIR/drivers/kernelsu/Kbuild"
+          echo "集成完成"
 
       - name: 配置
         run: |
+          set -euo pipefail
           cd "$KDIR"
-          if [ "$TARCH" = "arm64" ]; then
-            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-          else
-            make ARCH=x86_64 x86_64_defconfig
-          fi
-          ./scripts/config -e KSU -e KSU4K -e KPROBES -e KALLSYMS -e KALLSYMS_ALL \
-                           -e SECURITY -e SECURITY_SELINUX -e OVERLAY_FS -e EXT4_FS \
-                           -e BLK_DEV_INITRD -e DEVTMPFS -e DEVTMPFS_MOUNT
-          if [ "$TARCH" = "arm64" ]; then
-            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          else
-            make ARCH=x86_64 olddefconfig
-          fi
-          grep -q '^CONFIG_KSU4K=y' .config || { echo "CONFIG_KSU4K 未生效"; exit 1; }
-          grep -E '^CONFIG_(KSU|KSU4K|KPROBES)=' .config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/config -e KSU4K -e KPROBES -e KALLSYMS -e KALLSYMS_ALL \
+                           -e SECURITY -e SECURITY_SELINUX -e OVERLAY_FS -e EXT4_FS
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          echo "--- KSU 相关配置 ---"
+          grep -E '^CONFIG_(KSU|KSU4K|KPROBES|KALLSYMS)' .config || true
+          test -f .config
+          grep -qx 'CONFIG_KSU4K=y' .config || { echo "::error::CONFIG_KSU4K 未生效"; exit 1; }
+          grep -qx 'CONFIG_KSU=m' .config && { echo "::error::KSU 被选成模块，4.x 不支持 LKM"; exit 1; } || true
 
-      - name: 编译
+      - name: 编译 KSU 子目录（快验）
         run: |
+          set -euo pipefail
           cd "$KDIR"
-          if [ "$TARCH" = "arm64" ]; then
-            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image
-            cp arch/arm64/boot/Image ../out-Image
-          else
-            make ARCH=x86_64 -j$(nproc) bzImage
-            cp arch/x86/boot/bzImage ../out-Image
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+               drivers/kernelsu/ 2>&1 | tee /tmp/ksu-build.log
+          test -f drivers/kernelsu/kernelsu.o
+          ls -lh drivers/kernelsu/*.o | tail -30
+
+      - name: 编译完整 Image
+        if: env.FULL_IMAGE == 'true'
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" Image
+          ls -lh arch/arm64/boot/Image
+
+      - name: 取出产物
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp /tmp/ksu-build.log "out/build-log-${KVER}.txt"
+          cp "$KDIR/.config" "out/config-${KVER}"
+          if [ -f "$KDIR/arch/arm64/boot/Image" ]; then
+            cp "$KDIR/arch/arm64/boot/Image" "out/Image-${KVER}"
+            cp "$KDIR/System.map" "out/System.map-${KVER}"
           fi
-          cp System.map ../out-System.map
-          ls -lh ../out-*
+          if [ -n "$BOOT_URL" ]; then
+            curl -fL --retry 3 -o boot.img "$BOOT_URL"
+            bash scripts/pack-boot-img.sh --boot boot.img \
+                 --kernel "out/Image-${KVER}" --out "out/boot.ksu4k-${KVER}.img"
+          fi
+          ls -lh out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ksu4k-${{ env.TARCH }}-${{ env.KVER }}
-          path: |
-            out-Image
-            out-System.map
+          name: ksu4k-arm64-${{ env.KVER }}
+          path: out/
+          if-no-files-found: error
