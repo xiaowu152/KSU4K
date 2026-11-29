@@ -1,0 +1,102 @@
+name: build-ksu4k-arm64
+
+# KSU4K：基于 tiann/KernelSU 上游 main（339c2ac）+ 4.x 适配补丁，交叉编译 4.x 内核。
+# 产物：Image / bzImage + System.map，可用本地 scripts/pack-boot-img.sh 塞回 boot.img。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: "内核版本"
+        required: true
+        default: "4.19.325"
+        type: choice
+        options: ["4.9.337", "4.14.336", "4.19.325"]
+      arch:
+        description: "架构"
+        required: true
+        default: "arm64"
+        type: choice
+        options: ["arm64", "x86_64"]
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KVER: ${{ github.event.inputs.kernel_version || '4.19.325' }}
+      TARCH: ${{ github.event.inputs.arch || 'arm64' }}
+      UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取上游 KernelSU 并打 KSU4K 补丁
+        run: |
+          git init ksu && cd ksu
+          git remote add origin https://github.com/tiann/KernelSU.git
+          git fetch --depth 1 origin "$UPSTREAM"
+          git checkout FETCH_HEAD
+          git apply -p1 --whitespace=nowarn ../ksu4k.patch
+          echo "打补丁后新增文件："
+          ls kernel/hook/ksu4k/ kernel/include/compat4x/linux/
+
+      - name: 安装工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flex bison bc libssl-dev libelf-dev python3
+          if [ "$TARCH" = "arm64" ]; then
+            sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          fi
+
+      - name: 下载内核源码
+        run: |
+          MAJOR=$(echo "$KVER" | cut -d. -f1-2)
+          curl -L -o linux.tar.xz "https://mirrors.tuna.tsinghua.edu.cn/kernel/v${MAJOR}.x/linux-${KVER}.tar.xz"
+          tar xf linux.tar.xz
+          echo "KDIR=linux-${KVER}" >> $GITHUB_ENV
+
+      - name: 集成 KSU4K
+        run: |
+          ln -sfn "$PWD/ksu/kernel" "$KDIR/drivers/kernelsu"
+          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$KDIR/drivers/Makefile"
+          echo 'source "drivers/kernelsu/Kconfig"' >> "$KDIR/drivers/Kconfig"
+
+      - name: 配置
+        run: |
+          cd "$KDIR"
+          if [ "$TARCH" = "arm64" ]; then
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          else
+            make ARCH=x86_64 x86_64_defconfig
+          fi
+          ./scripts/config -e KSU -e KSU4K -e KPROBES -e KALLSYMS -e KALLSYMS_ALL \
+                           -e SECURITY -e SECURITY_SELINUX -e OVERLAY_FS -e EXT4_FS \
+                           -e BLK_DEV_INITRD -e DEVTMPFS -e DEVTMPFS_MOUNT
+          if [ "$TARCH" = "arm64" ]; then
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          else
+            make ARCH=x86_64 olddefconfig
+          fi
+          grep -q '^CONFIG_KSU4K=y' .config || { echo "CONFIG_KSU4K 未生效"; exit 1; }
+          grep -E '^CONFIG_(KSU|KSU4K|KPROBES)=' .config
+
+      - name: 编译
+        run: |
+          cd "$KDIR"
+          if [ "$TARCH" = "arm64" ]; then
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image
+            cp arch/arm64/boot/Image ../out-Image
+          else
+            make ARCH=x86_64 -j$(nproc) bzImage
+            cp arch/x86/boot/bzImage ../out-Image
+          fi
+          cp System.map ../out-System.map
+          ls -lh ../out-*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ksu4k-${{ env.TARCH }}-${{ env.KVER }}
+          path: |
+            out-Image
+            out-System.map
