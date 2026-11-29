@@ -1,0 +1,454 @@
+diff --git a/kernel/include/ksu4k_version.h b/kernel/include/ksu4k_version.h
+new file mode 100644
+index 0000000..e21a4d7
+--- /dev/null
++++ b/kernel/include/ksu4k_version.h
+@@ -0,0 +1,140 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * KSU4K: 4.x 版本守卫与兼容宏
++ *
++ * 由 kernel/Kbuild 通过 -include 强制包含到每个编译单元。
++ * 所有 4.x 与 5.x 的差异判定都集中在这里，源文件里不要再散写
++ * LINUX_VERSION_CODE 比较（上游已有的除外）。
++ */
++
++#ifndef __KSU4K_VERSION_H
++#define __KSU4K_VERSION_H
++
++#include <linux/version.h>
++
++#define KSU4K_MIN_KERNEL KERNEL_VERSION(4, 4, 0)
++
++#if LINUX_VERSION_CODE < KSU4K_MIN_KERNEL
++#error "KSU4K: 仅支持 Linux 4.4 及以上内核"
++#endif
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
++#error "KSU4K: 本树只面向 4.x；5.x+ 请直接用上游 tiann/KernelSU"
++#endif
++
++/* T1 = 4.14~4.19 主支持 / T2 = 4.9~4.13 / T3 = 4.4~4.8 实验 */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
++#define KSU4K_TIER 1
++#define KSU4K_TIER_NAME "T1(stable)"
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
++#define KSU4K_TIER 2
++#define KSU4K_TIER_NAME "T2(verify)"
++#else
++#define KSU4K_TIER 3
++#define KSU4K_TIER_NAME "T3(experimental)"
++#endif
++
++/*
++ * MODULE_IMPORT_NS 是 5.10 引入的（用于 LKM 跨命名空间引用符号）。
++ * 4.x 没有模块命名空间，也不全是 LKM，这里定义为空。
++ * 上游 core/init.c:262 直接用了它，4.x 上会 -Werror=implicit-int。
++ */
++#ifndef MODULE_IMPORT_NS
++#define MODULE_IMPORT_NS(ns) /* no module namespaces on 4.x */
++#endif
++
++/*
++ * untagged_addr 是 5.x 引入的（arm64 TBI / x86 LAM）。
++ * 4.x 的用户地址不带 tag，恒等即可。
++ */
++#ifndef untagged_addr
++#define untagged_addr(addr) ((unsigned long)(addr))
++#endif
++
++/*
++ * __nocfi / fallthrough 在 4.19 都不存在。
++ * 4.x 没有 CFI，__nocfi 为空即可；fallthrough 退化为空语句。
++ */
++#ifndef __nocfi
++#define __nocfi
++#endif
++
++#ifndef fallthrough
++#define fallthrough ((void)0)
++#endif
++
++/*
++ * strncpy_from_user_nofault 的 4.x 替代。
++ * 上游 feature/sucompat.c、runtime/ksud_integration.c、sulog/event.c
++ * 直接调用了这个 5.3 才有的函数；4.14 的 maaccess.c 里只有
++ * strncpy_from_unsafe_user，更早的版本连这个都没有。
++ * 这里用 5.10 之前的 set_fs 方案兜底（与 v0.9.5 的实现一致）。
++ */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 3, 0)
++
++#include <linux/uaccess.h>
++#include <asm/uaccess.h>
++#include <linux/mm.h> /* pagefault_disable 在 4.x 由 uaccess.h/mm.h 提供 */
++
++static inline long ksu4k_strncpy_from_user_nofault(char *dst,
++							   const void __user *unsafe_addr,
++							   long count)
++{
++	mm_segment_t old_fs = get_fs();
++	long ret;
++
++	if (unlikely(count <= 0))
++		return 0;
++
++	set_fs(USER_DS);
++	pagefault_disable();
++	ret = strncpy_from_user(dst, unsafe_addr, count);
++	pagefault_enable();
++	set_fs(old_fs);
++
++	if (ret >= count) {
++		ret = count;
++		dst[ret - 1] = '\0';
++	} else if (ret > 0) {
++		ret++;
++	}
++
++	return ret;
++}
++
++#define strncpy_from_user_nofault ksu4k_strncpy_from_user_nofault
++
++#endif /* < 5.3 */
++
++
++/* KSU4K: 4.x 的 task_work_add 第三参是 bool，没有 TWA_RESUME 枚举（5.9 才有） */
++#ifndef TWA_RESUME
++#define TWA_RESUME true
++#endif
++#ifndef TWA_NONE
++#define TWA_NONE false
++#endif
++
++/* KSU4K: put_task_struct 在 4.x 于 linux/sched/task.h 声明 */
++#include <linux/sched/task.h>
++
++
++/* KSU4K: copy_{to,from}_user_nofault 是 5.8 才引入的。4.x 用 probe_kernel_read/write，
++ * 它们在 4.x 对用户地址可用（x86/arm64 都不做内核地址限定）。 */
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
++#include <linux/uaccess.h>
++#ifndef copy_from_user_nofault
++#define copy_from_user_nofault(dst, src, size) \
++	probe_kernel_read((dst), (__force const void *)(src), (size))
++#endif
++#ifndef copy_to_user_nofault
++#define copy_to_user_nofault(dst, src, size) \
++	probe_kernel_write((__force void *)(dst), (src), (size))
++#endif
++#endif
++
++
++/* KSU4K: task_pgrp()/task_session() 在 4.x 声明于 linux/sched/signal.h */
++#include <linux/sched/signal.h>
++
++#endif /* __KSU4K_VERSION_H */
+diff --git a/kernel/infra/file_wrapper.c b/kernel/infra/file_wrapper.c
+index 795d94d..35ffd89 100644
+--- a/kernel/infra/file_wrapper.c
++++ b/kernel/infra/file_wrapper.c
+@@ -87,6 +87,7 @@ static ssize_t ksu_wrapper_write_iter(struct kiocb *iocb, struct iov_iter *iovi)
+     return orig->f_op->write_iter(iocb, iovi);
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+ static int ksu_wrapper_iopoll(struct kiocb *kiocb, struct io_comp_batch *icb, unsigned int v)
+ {
+@@ -104,6 +105,7 @@ static int ksu_wrapper_iopoll(struct kiocb *kiocb, bool spin)
+     return orig->f_op->iopoll(kiocb, spin);
+ }
+ #endif
++#endif /* KSU4K: 4.x 的 file_operations 没有 iopoll */
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ static int ksu_wrapper_iterate(struct file *fp, struct dir_context *dc)
+@@ -310,6 +312,7 @@ static ssize_t ksu_wrapper_copy_file_range(struct file *file_in, loff_t pos_in,
+ // https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/fs/remap_range.c;l=403-404;drc=398da7defe218d3e51b0f3bdff75147e28125b60
+ // REMAP_FILE_DEDUP: use file_out
+ // https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/fs/remap_range.c;l=483-484;drc=398da7defe218d3e51b0f3bdff75147e28125b60
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+ static loff_t ksu_wrapper_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,
+                                            loff_t len, unsigned int remap_flags)
+ {
+@@ -323,6 +326,17 @@ static loff_t ksu_wrapper_remap_file_range(struct file *file_in, loff_t pos_in,
+         return orig->f_op->remap_file_range(orig, pos_in, file_out, pos_out, len, remap_flags);
+     }
+ }
++#else /* KSU4K: 4.x 一代只有 dedupe_file_range(struct file *, loff_t, struct file *, loff_t, u64) */
++static int ksu_wrapper_dedupe_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,
++                                         u64 len)
++{
++    struct ksu_file_wrapper *data = file_in->private_data;
++    struct file *orig = data->orig;
++    if (!orig->f_op->dedupe_file_range)
++        return -EINVAL;
++    return orig->f_op->dedupe_file_range(orig, pos_in, file_out, pos_out, len);
++}
++#endif
+ 
+ static int ksu_wrapper_fadvise(struct file *fp, loff_t off1, loff_t off2, int flags)
+ {
+@@ -363,7 +377,9 @@ static struct ksu_file_wrapper *ksu_create_file_wrapper(struct file *fp)
+     p->ops.write = fp->f_op->write ? ksu_wrapper_write : NULL;
+     p->ops.read_iter = fp->f_op->read_iter ? ksu_wrapper_read_iter : NULL;
+     p->ops.write_iter = fp->f_op->write_iter ? ksu_wrapper_write_iter : NULL;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
+     p->ops.iopoll = fp->f_op->iopoll ? ksu_wrapper_iopoll : NULL;
++#endif
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+     p->ops.iterate = fp->f_op->iterate ? ksu_wrapper_iterate : NULL;
+ #endif
+@@ -394,7 +410,11 @@ static struct ksu_file_wrapper *ksu_create_file_wrapper(struct file *fp)
+     p->ops.fallocate = fp->f_op->fallocate ? ksu_wrapper_fallocate : NULL;
+     p->ops.show_fdinfo = fp->f_op->show_fdinfo ? ksu_wrapper_show_fdinfo : NULL;
+     p->ops.copy_file_range = fp->f_op->copy_file_range ? ksu_wrapper_copy_file_range : NULL;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+     p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;
++#else
++    p->ops.dedupe_file_range = fp->f_op->dedupe_file_range ? ksu_wrapper_dedupe_file_range : NULL;
++#endif
+     p->ops.fadvise = fp->f_op->fadvise ? ksu_wrapper_fadvise : NULL;
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+@@ -451,11 +471,17 @@ static struct inode *ksu_anon_inode_make_secure_inode(const char *name, const st
+     if (IS_ERR(inode))
+         return inode;
+     inode->i_flags &= ~S_PRIVATE;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+     error = security_inode_init_security_anon(inode, &qname, context_inode);
+     if (error) {
+         iput(inode);
+         return ERR_PTR(error);
+     }
++#else
++    /* KSU4K: 4.x 没有 security_inode_init_security_anon，anon inode 不做 LSM 初始化 */
++    (void)qname;
++    (void)context_inode;
++#endif
+     return inode;
+ }
+ 
+diff --git a/kernel/infra/seccomp_stub_4x.c b/kernel/infra/seccomp_stub_4x.c
+new file mode 100644
+index 0000000..06c66ea
+--- /dev/null
++++ b/kernel/infra/seccomp_stub_4x.c
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * KSU4K: 4.x 后端 —— seccomp 缓存兼容桩
++ *
++ * 上游 infra/seccomp_cache.c 直接操作 5.x 的 seccomp_filter 位图布局
++ * （filter->bitmap / allow / cache 字段），4.14 的 struct seccomp_filter
++ * 结构完全不同（无 bitmap 缓存机制）。
++ *
++ * 4.x 上这两个函数退化为空操作：功能影响是 setuid 后被 seccomp 限制的程序
++ * 无法被"临时放行"某个 syscall（比如 reboot）。su 主体、模块挂载、
++ * 大部分 App 不受影响。
++ *
++ * 需要完整功能时，正确做法是按 4.14 的 seccomp_filter 结构重写，而不是
++ * 在这里硬塞逻辑 —— 我们没有真机回归条件，宁可保守。
++ */
++
++#include <linux/types.h>
++
++#include "klog.h" // IWYU pragma: keep
++#include "infra/seccomp_cache.h"
++
++/* seccomp_cache.h 只用指针类型，但没带前向声明 */
++struct seccomp_filter;
++
++void ksu_seccomp_clear_cache(struct seccomp_filter *filter, int nr)
++{
++	(void)filter;
++	(void)nr;
++}
++
++void ksu_seccomp_allow_cache(struct seccomp_filter *filter, int nr)
++{
++	(void)filter;
++	(void)nr;
++}
+diff --git a/kernel/infra/su_mount_ns.c b/kernel/infra/su_mount_ns.c
+index 5f6551b..8d29edf 100644
+--- a/kernel/infra/su_mount_ns.c
++++ b/kernel/infra/su_mount_ns.c
+@@ -21,8 +21,20 @@
+ #include "infra/su_mount_ns.h"
+ #include "util.h"
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+ extern int path_mount(const char *dev_name, struct path *path, const char *type_page, unsigned long flags,
+                       void *data_page);
++#else
++/* KSU4K: path_mount() 是 5.2 才从 do_mount() 拆出来的；4.x 的 do_mount 是 static。
++ * 这里只是把根 mount 设成 MS_PRIVATE|MS_REC，4.x 缺少等价导出接口，
++ * 跳过并明确打日志（mount 传播属性不设，属于 4.x 已知限制）。 */
++static inline int path_mount(const char *dev_name, struct path *path, const char *type_page, unsigned long flags,
++                             void *data_page)
++{
++    pr_info_once("KSU4K: 4.x 无 path_mount，跳过 root private 设置\n");
++    return 0;
++}
++#endif
+ 
+ // global mode , need CAP_SYS_ADMIN and CAP_SYS_CHROOT to perform setns
+ static void ksu_mnt_ns_global(void)
+diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
+index dc785e3..d918440 100644
+--- a/kernel/manager/pkg_observer.c
++++ b/kernel/manager/pkg_observer.c
+@@ -13,6 +13,8 @@
+ 
+ #define MASK_SYSTEM (FS_CREATE | FS_MOVE | FS_EVENT_ON_CHILD)
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
++
+ struct watch_dir {
+     const char *path;
+     u32 mask;
+@@ -154,4 +156,17 @@ void __exit ksu_observer_exit(void)
+     unwatch_one_dir(&g_watch);
+     fsnotify_put_group(g);
+     pr_info("observer exit done\n");
+-}
+\ No newline at end of file
++}
++#else /* KSU4K: 4.x 的 fsnotify 是 handle_event 签名、task_work_add 只吃 bool，
++        inode mark 便利也不全，这里降级为启动时同步扫描一次 */
++int ksu_observer_init(void)
++{
++    track_throne(false);
++    pr_info("KSU4K observer: 4.x degraded to one-shot scan\n");
++    return 0;
++}
++
++void __exit ksu_observer_exit(void)
++{
++}
++#endif
+diff --git a/kernel/policy/app_profile.c b/kernel/policy/app_profile.c
+index 10d0326..11a8f17 100644
+--- a/kernel/policy/app_profile.c
++++ b/kernel/policy/app_profile.c
+@@ -64,7 +64,13 @@ void setup_groups(struct root_profile *profile, struct cred *cred)
+     put_group_info(group_info);
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+ void seccomp_filter_release(struct task_struct *tsk);
++#else
++/* KSU4K: 4.x 的 seccomp_filter_release 没有 EXPORT_SYMBOL，只能走 kallsyms 运行时调用 */
++static void (*ksu4k_seccomp_filter_release)(struct task_struct *tsk);
++#endif
++
+ 
+ // https://cs.android.com/android/_/android/kernel/common/+/5346453405bf12d7ed6003f45dd47b71744fe1be
+ // Some 15-6.6 kernel have this backport while others don't have, e.g. Pixel 10
+@@ -101,7 +107,9 @@ static void disable_seccomp(void)
+ 
+     current->seccomp.mode = 0;
+     current->seccomp.filter = NULL;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
+     atomic_set(&current->seccomp.filter_count, 0);
++#endif /* KSU4K: 4.x 的 struct seccomp 是单 filter，没有 filter_count */
+     spin_unlock_irq(&current->sighand->siglock);
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+@@ -118,7 +126,12 @@ static void disable_seccomp(void)
+     fake->sighand = NULL;
+ #endif
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)
+     seccomp_filter_release(fake);
++#else
++    if (ksu4k_seccomp_filter_release)
++        ksu4k_seccomp_filter_release(fake);
++#endif
+     kfree(fake);
+ }
+ 
+@@ -239,7 +252,7 @@ void escape_to_root_for_init(void)
+ 
+ void __init ksu_app_profile_init(void)
+ {
+-#if NEED_BACKPORT_COMPAT
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0) && NEED_BACKPORT_COMPAT
+     unsigned long size = 0;
+     int ret;
+     void *raw_spin_lock_irq_sym = find_kernel_symbol_exact("_raw_spin_lock_irq");
+@@ -251,5 +264,10 @@ void __init ksu_app_profile_init(void)
+     }
+     has_call_to_spin_lock = scan_call_to(seccomp_filter_release_sym, size, raw_spin_lock_irq_sym) != NULL;
+     pr_info("seccomp_filter_release has_call_to_spin_lock = %d\n", has_call_to_spin_lock);
++#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
++    ksu4k_seccomp_filter_release = (void (*)(struct task_struct *))find_kernel_symbol_exact(
++        "seccomp_filter_release");
++    if (!ksu4k_seccomp_filter_release)
++        pr_warn("KSU4K: 找不到 seccomp_filter_release，fake task 的 filter 将不释放\n");
+ #endif
+ }
+diff --git a/kernel/selinux/inode.c b/kernel/selinux/inode.c
+index 1aa11cc..3938b17 100644
+--- a/kernel/selinux/inode.c
++++ b/kernel/selinux/inode.c
+@@ -4,6 +4,7 @@
+ #include <linux/uaccess.h>
+ 
+ #include "objsec.h"
++#include <selinux_compat4x.h>
+ #include "selinux/selinux.h"
+ #include "infra/btf_parser.h"
+ #include "klog.h"
+diff --git a/kernel/selinux/rules_4x_stub.c b/kernel/selinux/rules_4x_stub.c
+new file mode 100644
+index 0000000..cc2f481
+--- /dev/null
++++ b/kernel/selinux/rules_4x_stub.c
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * KSU4K: 4.x 的 SELinux policy 改写后端。
++ *
++ * 上游 selinux/rules.c + sepolicy.c 依赖 5.x 才成形的一整套内部结构：
++ *   - struct selinux_policy（5.4 才把 selinux_ss 挪成 selinux_policy）
++ *   - policydb.avtab 的数组实现（4.x 是 flex_array）
++ *   - filename_trans_key / filename_trans_datum 的新布局（5.7 重写）
++ *   - security_context_to_sid_with_policy() 等 _with_policy 族 API
++ * 这些在 4.x 上不是缺一个函数，而是整套数据结构被重写过，无法用 shim 抹平。
++ *
++ * 因此 T3 档（4.x）关闭 policy 注入：root 授予、su 提权、ksud 启动全部照常，
++ * 只有「把 kernelsu 自己的规则写进 SELinux policy」这一步跳过。
++ */
++#include <linux/version.h>
++
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
++#include "klog.h" // IWYU pragma: keep
++#include "selinux/selinux.h"
++
++int handle_sepolicy(void __user *user_data, u64 data_len)
++{
++	(void)user_data;
++	(void)data_len;
++	return -EOPNOTSUPP;
++}
++
++void apply_kernelsu_rules(void)
++{
++	pr_info("KSU4K: 4.x 跳过 SELinux policy 注入（T3 档）\n");
++}
++#endif
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+index e5dcc4d..96ac908 100644
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -2,6 +2,7 @@
+ #include "linux/cred.h"
+ #include "linux/sched.h"
+ #include "objsec.h"
++#include <selinux_compat4x.h>
+ #include "linux/version.h"
+ #include "klog.h" // IWYU pragma: keep
+ #include "ksu.h"
