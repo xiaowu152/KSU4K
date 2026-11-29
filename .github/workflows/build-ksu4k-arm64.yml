@@ -1,6 +1,6 @@
 name: build-ksu4k-arm64
 
-# KSU4K：基于 tiann/KernelSU 上游 main（339c2ac）+ 4.x 适配补丁，交叉编译 4.x 内核。
+# KSU4K：基于 tiann/KernelSU 上游 main（339c2ac）+ 4.x 适配补丁（patches/01,02），交叉编译 4.x 内核。
 # 产物：Image / bzImage + System.map，可用本地 scripts/pack-boot-img.sh 塞回 boot.img。
 
 on:
@@ -37,9 +37,10 @@ jobs:
           git remote add origin https://github.com/tiann/KernelSU.git
           git fetch --depth 1 origin "$UPSTREAM"
           git checkout FETCH_HEAD
-          git apply -p1 --whitespace=nowarn ../ksu4k.patch
-          echo "打补丁后新增文件："
-          ls kernel/hook/ksu4k/ kernel/include/compat4x/linux/
+          git apply -p1 --whitespace=nowarn ../patches/01-new-files.patch
+          git apply -p1 --whitespace=nowarn ../patches/02-modify.patch
+          echo "打补丁后："
+          ls kernel/hook/ksu4k/ kernel/include/compat4x/linux/ kernel/selinux/rules_4x_stub.c
 
       - name: 安装工具链
         run: |
