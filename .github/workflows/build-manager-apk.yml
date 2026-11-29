@@ -1,0 +1,59 @@
+name: build-ksu4k-manager
+
+# 只编 Android 管理器 App（不碰内核）。
+# 产物是标题显示 KSU4K 的 debug 签名 APK。
+# 注意：debug 签名的证书 hash 与内核里的 KSU_EXPECTED_HASH 不一致，
+#       装到已刷 KSU4K 内核的机器上会被判为“管理器签名不匹配”，
+#       要么换成自己的 keystore 并同步修改内核的 KSU_EXPECTED_HASH，要么用官方签名。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "patches/03-manager-name-KSU4K.patch"
+      - ".github/workflows/build-manager-apk.yml"
+
+env:
+  UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+
+jobs:
+  manager:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取上游 + 管理器改名补丁
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          git clone -q --depth 200 https://github.com/tiann/KernelSU.git ksu
+          cd ksu
+          git checkout -q "$UPSTREAM" || git log --oneline -1
+          git apply -p1 --whitespace=nowarn ../patches/03-manager-name-KSU4K.patch
+          echo "确认改名："
+          grep -n 'defaultManagerName' manager/app/build.gradle.kts
+
+      - name: 构建 APK
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          cd ksu/manager
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon -q assembleDebug > /tmp/gradle.log 2>&1 || {
+            echo "::error::Gradle 构建失败："
+            grep -nE 'e: |error:|FAILURE|What went wrong' /tmp/gradle.log | head -40 | while IFS= read -r l; do
+              echo "::error::$l"
+            done
+            tail -40 /tmp/gradle.log
+            exit 1
+          }
+          ls -lh app/build/outputs/apk/debug/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KSU4K-manager-debug
+          path: ksu/manager/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
