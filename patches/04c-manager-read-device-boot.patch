@@ -1,0 +1,126 @@
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
+@@ -54,6 +54,7 @@
+     var busy by remember { mutableStateOf(false) }
+     var log by remember { mutableStateOf("请选择 boot.img 和 Image。") }
+     var pendingOutput by remember { mutableStateOf<File?>(null) }
++    var devBootFile by remember { mutableStateOf<File?>(null) }
+ 
+     fun displayName(uri: Uri?): String {
+         if (uri == null) return ""
+@@ -64,6 +65,36 @@
+         return uri.lastPathSegment ?: ""
+     }
+ 
++    fun suRun(cmd: String): String = runCatching {
++        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
++        val out = p.inputStream.bufferedReader().readText()
++        p.waitFor()
++        out
++    }.getOrDefault("")
++
++    /** 直接从本机 boot 分区读出镜像，页大小/cmdline/地址全在 header 里，不需要外部模板文件。 */
++    fun readBootFromDevice(): String {
++        val cache = File(context.cacheDir, "bootpatch").apply { mkdirs() }
++        val out = File(cache, "device-boot.img")
++        val cands = listOf(
++            "/dev/block/by-name/boot",
++            "/dev/block/by-name/init_boot",
++            "/dev/block/bootdevice/by-name/boot",
++            "/dev/block/platform/soc/1d84000.ufshc/by-name/boot",
++        )
++        for (c in cands) {
++            if (out.exists()) out.delete()
++            suRun("dd if=$c of=${out.absolutePath} bs=4096 2>&1 | tail -1")
++            if (out.exists() && out.length() > 4096) {
++                val hdr = ByteArray(8)
++                out.inputStream().use { it.read(hdr) }
++                if (String(hdr, Charsets.US_ASCII) == "ANDROID!") return c
++            }
++        }
++        if (out.exists()) out.delete()
++        return ""
++    }
++
+     val pickBoot = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+         if (uri != null) {
+             bootUri = uri
+@@ -115,6 +146,27 @@
+         ) { Text(if (bootName.isEmpty()) "选择 boot.img / init_boot.img" else "boot: $bootName") }
+ 
+         OutlinedButton(
++            onClick = {
++                log = "正在从设备读 boot 分区（需要 root）…"
++                scope.launch {
++                    val dev = withContext(Dispatchers.IO) { readBootFromDevice() }
++                    withContext(Dispatchers.Main) {
++                        if (dev.isEmpty()) {
++                            log = "没读到 boot 分区。需要 root 授权，或该机分区名不是 boot/init_boot。"
++                        } else {
++                            val f = File(File(context.cacheDir, "bootpatch"), "device-boot.img")
++                            devBootFile = f
++                            bootName = "本机 " + dev.substringAfterLast("/")
++                            log = "已从 $dev 读出 boot.img（${f.length()} bytes）。再选一个 Image 就能直接出可刷包。"
++                        }
++                    }
++                }
++            },
++            enabled = !busy,
++            modifier = Modifier.fillMaxWidth(),
++        ) { Text("从本机直接读 boot（需 root，不用找模板）") }
++
++        OutlinedButton(
+             onClick = { pickKernel.launch(arrayOf("application/octet-stream", "*/*")) },
+             enabled = !busy,
+             modifier = Modifier.fillMaxWidth(),
+@@ -124,8 +176,9 @@
+             onClick = {
+                 val b = bootUri
+                 val k = kernelUri
+-                if (b == null || k == null) {
+-                    log = "先把 boot.img 和 Image 都选上。"
++                val devBoot = devBootFile
++                if (k == null || (b == null && devBoot == null)) {
++                    log = "准备不齐：要么选 boot.img，要么点上面从本机读；Image 也必须选。"
+                     return@Button
+                 }
+                 busy = true
+@@ -134,16 +187,22 @@
+                     val out = withContext(Dispatchers.IO) {
+                         runCatching {
+                             val dir = File(context.cacheDir, "bootpatch").apply { mkdirs() }
+-                            val bootFile = File(dir, "boot.img")
+                             val kernelFile = File(dir, "Image")
+-                            context.contentResolver.openInputStream(b)?.use { input ->
+-                                FileOutputStream(bootFile).use { input.copyTo(it) }
+-                            } ?: throw BootImagePatcher.PatchException("读不到 boot.img")
++                            val bootImg: File = if (devBoot != null) devBoot else run {
++                                val dst = File(dir, "boot.img")
++                                context.contentResolver.openInputStream(b!!)?.use { input ->
++                                    FileOutputStream(dst).use { input.copyTo(it) }
++                                } ?: throw BootImagePatcher.PatchException("读不到 boot.img")
++                                dst
++                            }
+                             context.contentResolver.openInputStream(k)?.use { input ->
+                                 FileOutputStream(kernelFile).use { input.copyTo(it) }
+                             } ?: throw BootImagePatcher.PatchException("读不到 Image")
+-                            val target = File(dir, bootName.ifEmpty { "boot" }.replace(".img", "") + ".ksu4k.img")
+-                            val info = BootImagePatcher.patch(bootFile, kernelFile, target)
++                            val safe = bootName.ifEmpty { "boot" }
++                                .replace(Regex("[^A-Za-z0-9._-]"), "_")
++                                .removeSuffix(".img")
++                            val target = File(dir, safe + ".ksu4k.img")
++                            val info = BootImagePatcher.patch(bootImg, kernelFile, target)
+                             target to info
+                         }
+                     }
+@@ -158,7 +217,7 @@
+                     }
+                 }
+             },
+-            enabled = !busy && bootUri != null && kernelUri != null,
++            enabled = !busy && (bootUri != null || devBootFile != null) && kernelUri != null,
+             modifier = Modifier.fillMaxWidth(),
+         ) { Text("解包 → 替换内核 → 重打包") }
+ 
