@@ -1,0 +1,95 @@
+name: release-ksu4k
+
+# 构建管理器 APK 并直接发 Release（tag 默认 v0.1.0）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        default: "v0.1.0"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release-ksu4k.yml"
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 确保 LICENSE 存在（GPL-2.0）
+        run: |
+          test -f LICENSE || curl -fsSL https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt -o LICENSE
+          head -2 LICENSE
+
+      - name: 取上游 + 打补丁
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          git clone --depth 200 https://github.com/tiann/KernelSU.git ksu 2>&1 | tail -2
+          cd ksu
+          git checkout -q "$UPSTREAM" || { echo "::warning::checkout 回退 HEAD"; git log --oneline -1; }
+          for f in 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install ; do
+            echo "apply: $f"
+            git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
+          done
+          echo "补丁全应用完"
+
+      - name: 构建 APK
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          cd ksu/manager
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon -q assembleDebug > /tmp/g.log 2>&1 || {
+            grep -nE 'e: |error:|FAILURE|What went wrong' /tmp/g.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            tail -40 /tmp/g.log
+            exit 1
+          }
+          ls -lh app/build/outputs/apk/debug/*.apk
+
+      - name: 发 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || 'v0.1.0' }}"
+          APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" "/tmp/KS4K-${TAG}-debug.apk"
+          cp "$APK" "KSU4K-${TAG}-debug.apk"
+          cd "$GITHUB_WORKSPACE"
+          zip -qr "/tmp/KSU4K-${TAG}-patches.zip" patches README.md LICENSE .github
+          NOTES=/tmp/notes.md
+          {
+            echo "KSU4K ${TAG} — 基于 tiann/KernelSU main （${UPSTREAM}） + 4.x（4.4~4.19） 适配层。"
+            echo ""
+            echo "## 管理器（标题 KSU4K）"
+            echo "- 「直接安装」：读本机 boot/init_boot 分区 → 替换 kernel 段 → dd 写回（需 root）"
+            echo "- 「修补」：生成新 boot.img，供 fastboot 刷"
+            echo "- 支持 boot header v0/v1/v2，page 对齐 + id 重算"
+            echo ""
+            echo "## 已知限制"
+            echo "- APK 为 debug 签名，与内核 KSU_EXPECTED_HASH 不匹配，需自签 keystore 或关闭校验"
+            echo "- 内核 arm64 Image 仍在修 register_trace_prio_sys_enter / flask.h"
+            echo ""
+            echo "## 许可证"
+            echo "GPL-2.0（强传染，与 Linux 内核及上游 KernelSU 兼容）"
+          } > $NOTES
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-patches.zip" --clobber
+          else
+            gh release create "$TAG" "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-patches.zip" \
+              --title "KSU4K ${TAG}" --notes-file $NOTES --target "$GITHUB_SHA"
+          fi
+          gh release view "$TAG" --json url,tagName,assets --jq '.url, .tagName, (.assets[].name)'
