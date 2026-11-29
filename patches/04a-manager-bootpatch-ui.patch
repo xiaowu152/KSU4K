@@ -1,0 +1,89 @@
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt
+index 20b688e..8fc104c 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt
+@@ -77,6 +77,7 @@ import me.weishu.kernelsu.ui.screen.about.AboutScreen
+ import me.weishu.kernelsu.ui.screen.appprofile.AppProfileScreen
+ import me.weishu.kernelsu.ui.screen.colorpalette.ColorPaletteScreen
+ import me.weishu.kernelsu.ui.screen.executemoduleaction.ExecuteModuleActionScreen
++import me.weishu.kernelsu.ui.screen.bootpatch.BootPatchScreen
+ import me.weishu.kernelsu.ui.screen.flash.FlashScreen
+ import me.weishu.kernelsu.ui.screen.home.HomePager
+ import me.weishu.kernelsu.ui.screen.install.InstallScreen
+@@ -243,6 +244,7 @@ class MainActivity : ComponentActivity() {
+                             entry<Route.ModuleRepo>(swipeDismiss = swipeDismiss) { ModuleRepoScreen() }
+                             entry<Route.ModuleRepoDetail>(swipeDismiss = swipeDismiss) { key -> ModuleRepoDetailScreen(key.module) }
+                             entry<Route.Install>(swipeDismiss = swipeDismiss) { InstallScreen() }
++                            entry<Route.BootPatch>(swipeDismiss = swipeDismiss) { BootPatchScreen() }
+                             entry<Route.Flash>(swipeDismiss = if (flashBackEnabled) swipeDismiss else NavSwipeDirection.None) { key ->
+                                 FlashScreen(
+                                     key.flashIt,
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/navigation3/Routes.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/navigation3/Routes.kt
+index 7467ceb..ad8ad71 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/navigation3/Routes.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/navigation3/Routes.kt
+@@ -70,6 +70,10 @@ sealed interface Route : NavKey, Parcelable {
+     @Serializable
+     data object Install : Route
+ 
++    @Parcelize
++    @Serializable
++    data object BootPatch : Route
++
+     @Parcelize
+     @Serializable
+     data class ModuleRepoDetail(@Serializable(with = RepoModuleArgSerializer::class) val module: RepoModuleArg) : Route
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt
+index 0ab0323..183a90f 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt
+@@ -129,6 +129,11 @@ fun HomePagerMaterial(
+             if (state.showRootWarning) {
+                 WarningCard(stringResource(id = R.string.grant_root_failed))
+             }
++            WarningCard(
++                message = "KSU4K：Patch boot.img（4.x 专用，替换内核段）",
++                level = WarningLevel.Notice,
++                onClick = actions.onBootPatchClick,
++            )
+             StatusCard(
+                 state = state,
+                 actions = actions,
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt
+index 4dbbd84..6a957b6 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt
+@@ -163,6 +163,11 @@ fun HomePagerMiuix(
+                         if (state.showRootWarning) {
+                             WarningCard(stringResource(id = R.string.grant_root_failed))
+                         }
++                        WarningCard(
++                            message = "KSU4K：Patch boot.img（4.x 专用，替换内核段）",
++                            level = WarningLevel.Notice,
++                            onClick = actions.onBootPatchClick,
++                        )
+                         StatusCard(
+                             state = state,
+                             actions = actions,
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeScreen.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeScreen.kt
+index 6dbbc83..4e56165 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeScreen.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeScreen.kt
+@@ -63,6 +63,7 @@ fun HomePager(
+ 
+     val actions = HomeActions(
+         onInstallClick = { navigator.push(Route.Install) },
++        onBootPatchClick = { navigator.push(Route.BootPatch) },
+         onOpenUrl = uriHandler::openUri,
+         onJailbreakClick = {
+             loadingDialog.showLoading()
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeUiState.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeUiState.kt
+index 07e51e9..1b6f29b 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeUiState.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeUiState.kt
+@@ -64,4 +64,5 @@ data class HomeActions(
+     val onInstallClick: () -> Unit,
+     val onOpenUrl: (String) -> Unit,
+     val onJailbreakClick: () -> Unit = {},
++    val onBootPatchClick: () -> Unit = {},
+ )
