@@ -1,0 +1,85 @@
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
+@@ -135,7 +135,7 @@
+     ) {
+         Text("Patch boot（4.x）", style = MaterialTheme.typography.headlineSmall)
+         Text(
+-            "4.x 没有 GKI，不能像上游那样塞 LKM。这里直接把编好的 Image 替换进 boot 的 kernel 段，重算 id 后重打包。",
++            "4.x 没有 GKI，不能像上游那样塞 LKM。「直接安装」把本机 boot 分区里的 kernel 段换成本机 Image 再写回；「修补」只生成文件，自己 fastboot 刷。",
+             style = MaterialTheme.typography.bodyMedium,
+         )
+ 
+@@ -145,26 +145,51 @@
+             modifier = Modifier.fillMaxWidth(),
+         ) { Text(if (bootName.isEmpty()) "选择 boot.img / init_boot.img" else "boot: $bootName") }
+ 
+-        OutlinedButton(
++        Button(
+             onClick = {
+-                log = "正在从设备读 boot 分区（需要 root）…"
++                val k = kernelUri
++                if (k == null) {
++                    log = "先选一个 Image。"
++                    return@Button
++                }
++                busy = true
++                log = "直接安装：读本机 boot 分区 → 替换内核 → 写回…"
+                 scope.launch {
+-                    val dev = withContext(Dispatchers.IO) { readBootFromDevice() }
++                    val res = withContext(Dispatchers.IO) {
++                        runCatching {
++                            val dev = readBootFromDevice()
++                            if (dev.isEmpty()) throw BootImagePatcher.PatchException("读不到 boot 分区，先确认 root 已授权")
++                            val dir = File(context.cacheDir, "bootpatch").apply { mkdirs() }
++                            val src = File(dir, "device-boot.img")
++                            val kf = File(dir, "Image")
++                            context.contentResolver.openInputStream(k)?.use { i ->
++                                FileOutputStream(kf).use { i.copyTo(it) }
++                            } ?: throw BootImagePatcher.PatchException("读不到 Image")
++                            val target = File(dir, "boot.img.ksu4k")
++                            val info = BootImagePatcher.patch(src, kf, target)
++                            val part = suRun("blockdev --getsize64 $dev").trim().toLongOrNull() ?: 0L
++                            if (part > 0 && target.length() > part) {
++                                throw BootImagePatcher.PatchException(
++                                    "补丁后 ${target.length()} 字节 > 分区 $part 字节，请改用下面的「修补」再 fastboot 刷"
++                                )
++                            }
++                            val dd = suRun("dd if=${target.absolutePath} of=$dev bs=4096 conv=fsync 2>&1 | tail -2").trim()
++                            "已写回 $dev（分区 $part 字节）\n$dd\n\n$info"
++                        }
++                    }
+                     withContext(Dispatchers.Main) {
+-                        if (dev.isEmpty()) {
+-                            log = "没读到 boot 分区。需要 root 授权，或该机分区名不是 boot/init_boot。"
+-                        } else {
+-                            val f = File(File(context.cacheDir, "bootpatch"), "device-boot.img")
+-                            devBootFile = f
+-                            bootName = "本机 " + dev.substringAfterLast("/")
+-                            log = "已从 $dev 读出 boot.img（${f.length()} bytes）。再选一个 Image 就能直接出可刷包。"
++                        busy = false
++                        res.onSuccess {
++                            log = "$it\n\n重启生效。开不了机就进 fastboot，把备份的原 boot 刷回去。"
++                        }.onFailure {
++                            log = "直接安装失败: ${it.message}"
+                         }
+                     }
+                 }
+             },
+-            enabled = !busy,
++            enabled = !busy && kernelUri != null,
+             modifier = Modifier.fillMaxWidth(),
+-        ) { Text("从本机直接读 boot（需 root，不用找模板）") }
++        ) { Text("直接安装（写回 boot 分区，需 root）") }
+ 
+         OutlinedButton(
+             onClick = { pickKernel.launch(arrayOf("application/octet-stream", "*/*")) },
+@@ -219,7 +244,7 @@
+             },
+             enabled = !busy && (bootUri != null || devBootFile != null) && kernelUri != null,
+             modifier = Modifier.fillMaxWidth(),
+-        ) { Text("解包 → 替换内核 → 重打包") }
++        ) { Text("修补：生成新 boot.img（供 fastboot 刷）") }
+ 
+         if (busy) {
+             CircularProgressIndicator(modifier = Modifier.padding(8.dp))
