@@ -1,10 +1,8 @@
 name: build-ksu4k-manager
 
-# 只编 Android 管理器 App（不碰内核）。
-# 产物是标题显示 KSU4K 的 debug 签名 APK。
+# 只编 Android 管理器 App（不碰内核）。产物是标题显示 KSU4K 的 debug 签名 APK。
 # 注意：debug 签名的证书 hash 与内核里的 KSU_EXPECTED_HASH 不一致，
-#       装到已刷 KSU4K 内核的机器上会被判为“管理器签名不匹配”，
-#       要么换成自己的 keystore 并同步修改内核的 KSU_EXPECTED_HASH，要么用官方签名。
+#       装到已刷 KSU4K 内核的机器上会被判为“管理器签名不匹配”。
 
 on:
   workflow_dispatch:
@@ -28,10 +26,16 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
-          git clone -q --depth 200 https://github.com/tiann/KernelSU.git ksu
+          git clone --depth 200 https://github.com/tiann/KernelSU.git ksu 2>&1 | tail -3
+          test -d ksu/manager || { echo "::error::clone 后没有 manager 目录"; ls -la ksu | head; exit 1; }
           cd ksu
-          git checkout -q "$UPSTREAM" || git log --oneline -1
-          git apply -p1 --whitespace=nowarn ../patches/03-manager-name-KSU4K.patch
+          git checkout -q "$UPSTREAM" || { echo "::warning::checkout 失败，回退 HEAD"; git log --oneline -1; }
+          P="$GITHUB_WORKSPACE/patches/03-manager-name-KSU4K.patch"
+          echo "patch=$P"; ls -l "$P"
+          out=$(git apply -p1 --whitespace=nowarn "$P" 2>&1) || {
+            echo "$out" | head -20 | while IFS= read -r l; do echo "::error::apply: $l"; done
+            exit 1
+          }
           echo "确认改名："
           grep -n 'defaultManagerName' manager/app/build.gradle.kts
 
