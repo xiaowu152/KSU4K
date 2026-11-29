@@ -330,7 +330,7 @@ index 0000000..58eb7d3
 +        if (newKernel.size < 1024) throw PatchException("内核文件太小，不像 Image")
 +
 +        // arm64 Image 头是 0x00080000 之类的小端 magic；x86 bzImage 是 'MZ' + 0x53726448
-+        val head = ByteBuffer.wrap(newKernel.copyOfRange(0, minOf(64, newKernel.size)).toByteArray())
++        val head = ByteBuffer.wrap(newKernel.copyOfRange(0, minOf(64, newKernel.size)))
 +            .order(ByteOrder.LITTLE_ENDIAN)
 +        val mz = String(newKernel.copyOfRange(0, 2), Charsets.US_ASCII)
 +        val looksLikeX86 = mz == "MZ"
