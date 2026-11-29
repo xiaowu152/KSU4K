@@ -9,6 +9,7 @@ name: build-ksu4k-arm64
 #     老脚本拼出 v4.19.x 直接 404（实测 146 字节 HTML）。现改为 v${KVER%%.*}.x。
 #  3. curl 加 -f，并做体积校验、xz 魔数校验、多源回退。
 #  4. 每个 step 加 ERR trap，把失败行号与命令作为 annotation 输出（无需登录即可在 run 页面看到）。
+#     编译失败时把真实错误行逐条以 ::error:: 抛出，避免“要登录才能看日志”。
 #  5. 默认只编 drivers/kernelsu/ 快验（几分钟），完整 Image 用开关控制（40~70 分钟）。
 
 on:
@@ -159,8 +160,15 @@ jobs:
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd "$KDIR"
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
-               drivers/kernelsu/ 2>&1 | tee /tmp/ksu-build.log
+          if ! make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+               drivers/kernelsu/ > /tmp/ksu-build.log 2>&1 ; then
+            echo "::error::KSU 编译失败，关键错误行："
+            grep -nE 'error:|\*\*\*|Error [0-9]|No rule' /tmp/ksu-build.log | head -40 | while IFS= read -r l; do
+              echo "::error::$l"
+            done
+            tail -30 /tmp/ksu-build.log
+            exit 1
+          fi
           test -f drivers/kernelsu/kernelsu.o
           ls -lh drivers/kernelsu/*.o | tail -30
 
