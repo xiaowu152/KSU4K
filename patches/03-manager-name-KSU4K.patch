@@ -1,0 +1,19 @@
+管理器（Android App）改名补丁：主页大标题、About 页、任务栏描述都会读 R.string.app_name，
+它由 build.gradle.kts 的 defaultManagerName 生成，改这一处就全局生效。
+包名不动（me.weishu.kernelsu）——内核侧的 KSU_PACKAGE_NAME / EXPECTED_HASH 校验依赖它。
+
+用法：在 tiann/KernelSU 339c2ac 干净树上 git apply -p1 --whitespace=nowarn patches/03-manager-name-KSU4K.patch
+
+---
+diff --git a/manager/app/build.gradle.kts b/manager/app/build.gradle.kts
+index 7966235..c3394e7 100644
+--- a/manager/app/build.gradle.kts
++++ b/manager/app/build.gradle.kts
+@@ -24,7 +24,7 @@ val managerVersionName = rootProject.extra["managerVersionName"] as String
+ 
+ val isPrBuild = project.findProperty("IS_PR_BUILD")?.toString()?.toBoolean() ?: false
+ val defaultManagerPackageName = if (isPrBuild) "me.weishu.kernelsu.pr" else "me.weishu.kernelsu"
+-val defaultManagerName = if (isPrBuild) "KernelSU PR" else "KernelSU"
++val defaultManagerName = if (isPrBuild) "KSU4K PR" else "KSU4K"
+ val managerPackageName = project.findProperty("KSU_PACKAGE_NAME")?.toString() ?: defaultManagerPackageName
+ val managerName = project.findProperty("KSU_NAME")?.toString() ?: defaultManagerName
