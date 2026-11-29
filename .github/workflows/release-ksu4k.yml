@@ -1,6 +1,6 @@
 name: release-ksu4k
 
-# 构建管理器 APK 并直接发 Release（tag 默认 v0.1.0）。
+# 构建管理器 APK，并把「完整源码树」一并作为 Release 资产发布（GPL-2.0 §3 要求）。
 
 on:
   workflow_dispatch:
@@ -59,17 +59,23 @@ jobs:
           }
           ls -lh app/build/outputs/apk/debug/*.apk
 
-      - name: 发 Release
+      - name: 整理产物（APK + 完整源码启动包）
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || 'v0.1.0' }}"
+          APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" "KSU4K-${TAG}-debug.apk"
+          tar --exclude='ksu/.git' -czf "/tmp/KSU4K-${TAG}-source.tar.gz" ksu patches SRC README.md LICENSE .github
+          zcat "/tmp/KSU4K-${TAG}-source.tar.gz" | tar -tf - | grep -c 'kernel/' || true
+          du -h "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-source.tar.gz"
+
+      - name: 发 Release（二进制 + 完整源码 + 校验和）
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || 'v0.1.0' }}"
-          APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
-          cp "$APK" "/tmp/KS4K-${TAG}-debug.apk"
-          cp "$APK" "KSU4K-${TAG}-debug.apk"
-          cd "$GITHUB_WORKSPACE"
-          zip -qr "/tmp/KSU4K-${TAG}-patches.zip" patches README.md LICENSE .github
+          sha256sum "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-source.tar.gz" | tee "SHA256SUMS-${TAG}.txt"
           NOTES=/tmp/notes.md
           {
             echo "KSU4K ${TAG} — 基于 tiann/KernelSU main （${UPSTREAM}） + 4.x（4.4~4.19） 适配层。"
@@ -79,6 +85,10 @@ jobs:
             echo "- 「修补」：生成新 boot.img，供 fastboot 刷"
             echo "- 支持 boot header v0/v1/v2，page 对齐 + id 重算"
             echo ""
+            echo "## 源码（GPL-2.0 §3）"
+            echo "- \`KSU4K-${TAG}-source.tar.gz\`：已打完全部补丁的**完整可编译源码树**（含 kernel、manager、patches、SRC）"
+            echo "- 校验和见 \`SHA256SUMS-${TAG}.txt\`"
+            echo ""
             echo "## 已知限制"
             echo "- APK 为 debug 签名，与内核 KSU_EXPECTED_HASH 不匹配，需自签 keystore 或关闭校验"
             echo "- 内核 arm64 Image 仍在修 register_trace_prio_sys_enter / flask.h"
@@ -86,10 +96,11 @@ jobs:
             echo "## 许可证"
             echo "GPL-2.0（强传染，与 Linux 内核及上游 KernelSU 兼容）"
           } > $NOTES
+          ASSETS="KSU4K-${TAG}-debug.apk /tmp/KSU4K-${TAG}-source.tar.gz SHA256SUMS-${TAG}.txt"
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-patches.zip" --clobber
+            gh release upload "$TAG" $ASSETS --clobber
           else
-            gh release create "$TAG" "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-patches.zip" \
+            gh release create "$TAG" $ASSETS \
               --title "KSU4K ${TAG}" --notes-file $NOTES --target "$GITHUB_SHA"
           fi
-          gh release view "$TAG" --json url,tagName,assets --jq '.url, .tagName, (.assets[].name)'
+          gh release view "$TAG" --json tagName,assets --jq '.tagName, (.assets[] | "\(.name)  \(.size)")'
