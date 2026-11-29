@@ -2,15 +2,14 @@ name: build-ksu4k-arm64
 
 # 在 GitHub 免费 runner 上交叉编译 4.x arm64 内核（真机要的是 arm64）
 #
-# 修复要点（对应前 5 次 failed run）：
+# 修复记录：
 #  1. 原来只有 workflow_dispatch，push 时 inputs 全为空 -> V="" -> 下载 v.x/linux-.tar.xz 的 404 页面
-#     -> tar: This does not look like a tar archive -> exit code 2（29 秒就挂，根本没进编译）
-#     现在用 env + `|| '4.19.325'` 兜住，并且显式加 push 触发。
+#     -> tar: This does not look like a tar archive -> exit code 2。现用 env + `|| '4.19.325'` 兜住。
 #  2. 下载路径错：kernel.org / 清华镜像按大版本分目录，是 v4.x 而不是 v4.19.x，
-#     老脚本拼出 v4.19.x 直接 404（实测 146 字节的 HTML）。现改为 v${KVER%%.*}.x。
-#  3. curl 加 -f（404 直接失败而不是把网页存成 .tar.xz），并做体积校验 + 多源回退。
-#  4. `grep -q ... || exit 1` 在文件不存在时返回 2，改成打印 + test。
-#  5. 默认只编 drivers/kernelsu/ 做补丁正确性快验（几分钟），完整 Image 用开关控制（40~70 分钟）。
+#     老脚本拼出 v4.19.x 直接 404（实测 146 字节 HTML）。现改为 v${KVER%%.*}.x。
+#  3. curl 加 -f，并做体积校验、xz 魔数校验、多源回退。
+#  4. 每个 step 加 ERR trap，把失败行号与命令作为 annotation 输出（无需登录即可在 run 页面看到）。
+#  5. 默认只编 drivers/kernelsu/ 快验（几分钟），完整 Image 用开关控制（40~70 分钟）。
 
 on:
   workflow_dispatch:
@@ -60,6 +59,7 @@ jobs:
       - name: 参数自检
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           echo "KVER=[$KVER] FULL_IMAGE=[$FULL_IMAGE] BOOT_URL=[$BOOT_URL]"
           case "$KVER" in
             4.9.*|4.14.*|4.19.*) echo "ok: $KVER" ;;
@@ -69,6 +69,7 @@ jobs:
       - name: 安装交叉工具链
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
@@ -79,12 +80,19 @@ jobs:
       - name: 取上游 KernelSU 并打 KSU4K 补丁
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           git init -q ksu
           cd ksu
           git remote add origin https://github.com/tiann/KernelSU.git
-          git fetch -q --depth 1 origin "$UPSTREAM"
-          git checkout -q FETCH_HEAD
+          if ! git fetch -q --depth 1 origin "$UPSTREAM" 2>/dev/null; then
+            echo "按 SHA 取被拒，回退取 main 历史"
+            git fetch -q --depth 200 origin main
+            git checkout -q "$UPSTREAM"
+          else
+            git checkout -q FETCH_HEAD
+          fi
           echo "upstream HEAD: $(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$UPSTREAM" || echo "::warning::HEAD 与锁定 commit 不一致"
           git apply -p1 --whitespace=nowarn ../patches/01-new-files.patch
           git apply -p1 --whitespace=nowarn ../patches/02-modify.patch
           echo "打补丁后关键文件："
@@ -93,6 +101,7 @@ jobs:
       - name: 下载内核源码
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           # 注意：kernel.org / 清华镜像的目录按大版本分，是 v4.x、v5.x、v6.x，
           # 不是 v4.19.x。老脚本拼出 v4.19.x 直接 404，tar 拿到 HTML 就 exit 2。
           MAJOR="${KVER%%.*}"
@@ -111,6 +120,9 @@ jobs:
             rm -f linux.tar.xz
           done
           test -f linux.tar.xz || { echo "::error::内核源码下载全部失败"; exit 1; }
+          hdr=$(head -c 6 linux.tar.xz | od -An -tx1 | tr -d ' \n')
+          echo "magic=$hdr"
+          [ "$hdr" = "fd377a585a00" ] || { echo "::error::下载到的不是 xz 文件，magic=$hdr size=$(stat -c %s linux.tar.xz)"; exit 1; }
           tar xf linux.tar.xz
           test -d "linux-${KVER}" || { echo "::error::解包目录 linux-${KVER} 不存在"; ls -d linux-*; exit 1; }
           echo "KDIR=$PWD/linux-${KVER}" >> "$GITHUB_ENV"
@@ -118,6 +130,7 @@ jobs:
       - name: 集成 KSU4K
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           ln -sfn "$PWD/ksu/kernel" "$KDIR/drivers/kernelsu"
           grep -q 'obj-$(CONFIG_KSU) += kernelsu/' "$KDIR/drivers/Makefile" \
             || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> "$KDIR/drivers/Makefile"
@@ -129,6 +142,7 @@ jobs:
       - name: 配置
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd "$KDIR"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
           ./scripts/config -e KSU4K -e KPROBES -e KALLSYMS -e KALLSYMS_ALL \
@@ -143,6 +157,7 @@ jobs:
       - name: 编译 KSU 子目录（快验）
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd "$KDIR"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
                drivers/kernelsu/ 2>&1 | tee /tmp/ksu-build.log
@@ -153,6 +168,7 @@ jobs:
         if: env.FULL_IMAGE == 'true'
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd "$KDIR"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" Image
           ls -lh arch/arm64/boot/Image
@@ -160,6 +176,7 @@ jobs:
       - name: 取出产物
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           mkdir -p out
           cp /tmp/ksu-build.log "out/build-log-${KVER}.txt"
           cp "$KDIR/.config" "out/config-${KVER}"
