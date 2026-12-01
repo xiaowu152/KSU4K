@@ -1,0 +1,67 @@
+name: sync-src
+
+# 把「上游 KernelSU + 全部补丁」的完整源码树提交到 SRC/src/。
+# 一次运行后，仓库里就有能直接看的源码，不需要任何脚本重建。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sync-src.yml"
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉上游并打全部补丁
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          git clone --depth 200 https://github.com/tiann/KernelSU.git /tmp/up 2>&1 | tail -2
+          cd /tmp/up
+          git checkout -q "$UPSTREAM" || { echo "::error::找不到 $UPSTREAM"; exit 1; }
+          for f in 01-new-files 02-modify \
+                   03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code \
+                   04c-manager-read-device-boot 04d-manager-direct-install ; do
+            echo "apply: $f"
+            git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
+          done
+          echo "全部补丁已应用"
+          git diff --stat | tail -3 || true
+
+      - name: 拷贝到 SRC/src 并提交
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          cd "$GITHUB_WORKSPACE"
+          rm -rf SRC/src
+          mkdir -p SRC
+          rsync -a --exclude=.git /tmp/up/ SRC/src/
+          test -f SRC/src/kernel/Kbuild || { echo "::error::SRC/src/kernel 缺失"; exit 1; }
+          test -f SRC/src/manager/app/build.gradle.kts || { echo "::error::SRC/src/manager 缺失"; exit 1; }
+          echo "文件数：$(find SRC/src -type f | wc -l)"
+          echo "总大小：$(du -sh SRC/src | cut -f1)"
+          git config user.name "KSU4K Bot"
+          git config user.email "ksu4k-bot@users.noreply.github.com"
+          git add -A SRC/src
+          git commit -m "src: 完整源码树（上游 ${UPSTREAM} + 全部 4.x 适配与管理器补丁）" || echo "::warning::没变化，跳过提交"
+          git push
+
+      - name: 回读确认
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git pull --rebase -q || true
+          ls SRC/src | head -20
+          grep -n 'KSU4K' SRC/src/manager/app/build.gradle.kts | head -3
+          grep -c 'compat4x' -r SRC/src/kernel/Kbuild || true
