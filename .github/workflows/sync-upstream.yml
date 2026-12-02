@@ -1,0 +1,112 @@
+name: sync-upstream
+
+# 每天拉 tiann/KernelSU 最新 main，用 3-way 重打全部补丁。
+# 成功：重建 SRC/src、更新 UPSTREAM.txt、提交。
+# 冲突：不改代码，开 issue 让人工 rebase。
+# 每天都会写一次心跳，避免 GitHub 60 天无活动停掉 schedule。
+
+on:
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sync-upstream.yml"
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查上游是否有更新
+        id: chk
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/tiann/KernelSU.git /tmp/up 2>&1 | tail -2
+          NEW=$(git -C /tmp/up rev-parse HEAD)
+          NEWSUB=$(git -C /tmp/up log -1 --format='%h %s')
+          OLD=$(head -1 UPSTREAM.txt 2>/dev/null | tr -d '[:space:]' || true)
+          echo "old=${OLD:-<none>}"
+          echo "new=$NEW"
+          echo "newsub=$NEWSUB" >> $GITHUB_OUTPUT
+          if [ "$NEW" = "$OLD" ]; then
+            echo "changed=false" >> $GITHUB_OUTPUT
+          else
+            echo "changed=true" >> $GITHUB_OUTPUT
+            echo "new=$NEW" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 3-way 重打全部补丁
+        if: steps.chk.outputs.changed == 'true'
+        id: patch
+        run: |
+          set -uo pipefail
+          cd /tmp/up
+          : > /tmp/apply.log
+          ok=true
+          for f in $PATCHES; do
+            echo "apply -3: $f" | tee -a /tmp/apply.log
+            if ! git apply -3 -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch" >> /tmp/apply.log 2>&1 ; then
+              echo "::error::conflict in $f"
+              ok=false
+              break
+            fi
+          done
+          echo "ok=$ok" >> $GITHUB_OUTPUT
+          tail -25 /tmp/apply.log || true
+          if [ "$ok" = "true" ]; then git diff --stat | tail -2 || true; fi
+
+      - name: 落地（成功则重建源码，失败只写心跳）
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "KSU4K Bot"
+          git config user.email "ksu4k-bot@users.noreply.github.com"
+          NOW=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          NEW="${{ steps.chk.outputs.new }}"
+          NEWSUB="${{ steps.chk.outputs.newsub }}"
+          if [ "${{ steps.patch.outputs.ok }}" = "true" ]; then
+            rm -rf SRC/src
+            mkdir -p SRC
+            rsync -a --exclude=.git /tmp/up/ SRC/src/
+            test -f SRC/src/kernel/Kbuild || { echo "::error::SRC/src/kernel 缺失"; exit 1; }
+            grep -q 'KSU4K' SRC/src/manager/app/build.gradle.kts || { echo "::error::03 补丁未生效"; exit 1; }
+            printf "%s\nchecked: %s\n" "$NEW" "$NOW" > UPSTREAM.txt
+            git add -A SRC/src UPSTREAM.txt
+            git commit -m "sync: 上游 ${NEW:0:9}（${NEWSUB}）源码已重建 [skip ci]" || true
+            git push
+            echo "✅ 已跟上上游 $NEW"
+          else
+            OLD=$(head -1 UPSTREAM.txt 2>/dev/null || echo "<none>")
+            printf "%s\nchecked: %s\nstatus: %s\n" "$OLD" "$NOW" "$([[ \"${{ steps.chk.outputs.changed }}\" == \"true\" ]] && echo conflict || echo unchanged)" > UPSTREAM.txt
+            git add UPSTREAM.txt
+            git commit -m "chore: upstream check ${NOW} [skip ci]" || true
+            git push || true
+            echo "🤍 保持原基线 $OLD"
+          fi
+
+      - name: 冲突时开 issue
+        if: steps.patch.outputs.ok == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "上游 ${{ steps.chk.outputs.newsub }} 补丁冲突，需人工 rebase" \
+            --body "自动 3-way 重打失败。日志尾：
+
+\`\`\`
+$(tail -25 /tmp/apply.log)
+\`\`\`
+
+处理方式：本地 \`git clone tiann/KernelSU\` 到该 commit，逐个 \`git apply -3\`，手工解冲突后重生成 \`patches/\`。" \
+            || echo "::warning::issue 创建失败（可能已存在）"
