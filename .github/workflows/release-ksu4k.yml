@@ -1,6 +1,8 @@
 name: release-ksu4k
 
-# 构建管理器 APK，并把「APK + 完整源码树 + 校验和」作为 Release 资产发布。
+# 构建管理器 APK，并把「APK + 一棵完整源码树 + 补丁 + 校验和」作为 Release 资产发布。
+# 基线取自 UPSTREAM.txt（sync-upstream 只在 8 个补丁能全套打上时才推进它），
+# 且 01/02 内核补丁也一起打，所以源码包是一棵完整树，APK 和内核都能从它复现。
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +19,8 @@ permissions:
   contents: write
 
 env:
-  UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
+  FALLBACK_UPSTREAM: "339c2ac700e71ed2f33067dab137fc5a74b56725"
 
 jobs:
   release:
@@ -26,23 +29,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 确保 LICENSE 存在（GPL-2.0）
+      - name: 确保 LICENSE 存在
         run: |
+          set -euo pipefail
           test -f LICENSE || curl -fsSL https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt -o LICENSE
           head -2 LICENSE
 
-      - name: 取上游 + 打补丁
+      - name: 取上游基线 + 打全部补丁
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
-          git clone --depth 200 https://github.com/tiann/KernelSU.git ksu 2>&1 | tail -2
+          UPSTREAM=$(head -1 UPSTREAM.txt 2>/dev/null | tr -d '[:space:]' || true)
+          if [ -z "$UPSTREAM" ]; then
+            UPSTREAM="$FALLBACK_UPSTREAM"
+            echo "::warning::UPSTREAM.txt 为空，回退到 $UPSTREAM"
+          fi
+          echo "UPSTREAM=$UPSTREAM" >> "$GITHUB_ENV"
+          echo "基线：$UPSTREAM"
+          # 按 SHA 精确取，不再依赖 --depth 200 是否够深；200 个提交的历史让 -3 有前像可用
+          git init -q ksu
           cd ksu
-          git checkout -q "$UPSTREAM" || { echo "::warning::checkout 回退 HEAD"; git log --oneline -1; }
-          for f in 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install ; do
-            echo "apply: $f"
-            git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
+          git remote add origin https://github.com/tiann/KernelSU.git
+          git fetch -q --depth 200 origin "$UPSTREAM"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$UPSTREAM" || { echo "::error::取到的不是目标基线"; exit 1; }
+          : > /tmp/apply.log
+          for f in $PATCHES; do
+            echo "apply: $f" | tee -a /tmp/apply.log
+            git apply -3 --index -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch" >> /tmp/apply.log 2>&1 || {
+              echo "::error::补丁 $f 失败"
+              tail -20 /tmp/apply.log
+              exit 1
+            }
           done
-          echo "补丁全应用完"
+          grep -q "KSU4K" manager/app/build.gradle.kts || { echo "::error::03 未生效"; exit 1; }
+          test -f kernel/include/ksu4k_version.h || { echo "::error::02 未生效"; exit 1; }
+          grep -q "① 修补" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt || { echo "::error::04e 未生效"; exit 1; }
+          echo "8 个补丁全部落地"
 
       - name: 构建 APK
         run: |
@@ -58,14 +81,20 @@ jobs:
           }
           ls -lh app/build/outputs/apk/debug/*.apk
 
-      - name: 整理产物（APK 在前）
+      - name: 整理产物（APK 在前，源码包是一棵完整树）
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || 'v0.1.0' }}"
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
           cp "$APK" "KSU4K-${TAG}-debug.apk"
-          tar --exclude='ksu/.git' -czf "/tmp/KSU4K-${TAG}-source.tar.gz" ksu patches SRC README.md LICENSE .github
+          rm -rf /tmp/pack && mkdir -p /tmp/pack/SRC
+          # SRC/src = 打过全部 8 个补丁的完整树（与 APK 同源），不再是仓库里那棵旧树
+          rsync -a --exclude=.git ksu/ /tmp/pack/SRC/src/
+          cp -r patches README.md LICENSE UPSTREAM.txt /tmp/pack/
+          tar -czf "/tmp/KSU4K-${TAG}-source.tar.gz" -C /tmp/pack SRC patches README.md LICENSE UPSTREAM.txt
           du -h "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-source.tar.gz"
+          echo "源码包顶层："
+          tar -tzf "/tmp/KSU4K-${TAG}-source.tar.gz" | head -6
 
       - name: 发 Release
         env:
@@ -78,7 +107,7 @@ jobs:
           {
             echo "## 下载哪个"
             echo "- \`KSU4K-${TAG}-debug.apk\` —— 管理器，直接装手机（debug 签名，见下方限制）"
-            echo "- \`KSU4K-${TAG}-source.tar.gz\` —— 完整源码树（GPL-2.0 §3）"
+            echo "- \`KSU4K-${TAG}-source.tar.gz\` —— 对应源码（GPL §3）：\`SRC/src/\` 是打过全部 8 个补丁的完整树"
             echo "- \`SHA256SUMS-${TAG}.txt\` —— 校验和"
             echo ""
             echo "## 管理器怎么用"
@@ -86,14 +115,17 @@ jobs:
             echo "- **直接安装**（已 root）：自动读本机 boot 分区、换内核、写回，重启生效"
             echo ""
             echo "## 源码与上游"
-            echo "- 基于 tiann/KernelSU，基线见 \`UPSTREAM.txt\`；\`sync-upstream\` 每天自动 3-way 重打补丁并重建 \`SRC/src\`"
+            echo "- 基于 tiann/KernelSU，基线 commit：\`${UPSTREAM}\`（与源码包内 \`UPSTREAM.txt\` 一致）"
+            echo "- \`sync-upstream\` 每天北京时间 08:00 自动 3-way 重打补丁并重建 \`SRC/src\`，任一个打不上就不推进基线"
             echo ""
             echo "## 已知限制"
             echo "- APK 为 debug 签名，与内核 KSU_EXPECTED_HASH 不匹配，需自签 keystore 或关闭校验"
             echo "- 内核 arm64 Image 仍在修 register_trace_prio_sys_enter / flask.h"
             echo ""
-            echo "## 许可证"
-            echo "GPL-2.0（强传染，与 Linux 内核及上游 KernelSU 兼容）"
+            echo "## 许可证（分层）"
+            echo "- 内核侧（\`kernel/\`）：**GPL-2.0**，与 Linux 内核一致"
+            echo "- 管理器侧（\`manager/\`、\`userspace/\`）：**GPL-3.0**，随上游 tiann/KernelSU，不可降级为 GPL-2.0"
+            echo "- 两份协议全文都在源码包里：\`LICENSE\`（GPL-2.0）、\`SRC/src/LICENSE\`（GPL-3.0）"
           } > $NOTES
           ASSETS="KSU4K-${TAG}-debug.apk /tmp/KSU4K-${TAG}-source.tar.gz SHA256SUMS-${TAG}.txt"
           if gh release view "$TAG" > /dev/null 2>&1; then

@@ -1,25 +1,31 @@
 name: sync-upstream
 
-# 每天拉 tiann/KernelSU 最新 main，用 3-way 重打全部补丁。
+# 每天北京时间 08:00（UTC 00:00）拉 tiann/KernelSU 最新 main，3-way 重打全部补丁。
 # 成功：重建 SRC/src、更新 UPSTREAM.txt、提交。
-# 冲突：不改代码，开 issue 报具体补丁。
-# 每天写一次心跳，避开 GitHub 60 天无活动停 schedule。
+# 任一补丁打不上：不动 SRC，开（或复用）一个 issue 报具体补丁。
+# 空闲时每 25 天写一次心跳，避开 GitHub「60 天无活动停 schedule」。
 
 on:
   schedule:
-    - cron: "0 20 * * *"
+    - cron: "0 0 * * *"      # UTC 00:00 = 北京时间 08:00
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - ".github/workflows/sync-upstream.yml"
+      - "patches/**"
 
 permissions:
   contents: write
   issues: write
 
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
 env:
-  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install"
+  # 必须与 patches/*.patch 一一对应，漏一个就少打一个补丁（04e 就这么漏过）
+  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
 
 jobs:
   sync:
@@ -27,6 +33,20 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - name: 补丁清单自检（patches/ 里每个 .patch 都必须在 PATCHES 里）
+        run: |
+          set -euo pipefail
+          missing=0
+          for p in patches/*.patch; do
+            n=$(basename "$p" .patch)
+            case " $PATCHES " in
+              *" $n "*) ;;
+              *) echo "::error::patches/$n.patch 未列入 PATCHES，永远不会被应用"; missing=1 ;;
+            esac
+          done
+          [ "$missing" = "0" ] || exit 1
+          echo "补丁清单一致：$PATCHES"
 
       - name: 检查上游是否有更新
         id: chk
@@ -38,15 +58,15 @@ jobs:
           OLD=$(head -1 UPSTREAM.txt 2>/dev/null | tr -d '[:space:]' || true)
           echo "old=${OLD:-none}"
           echo "new=$NEW"
-          echo "newsub=$NEWSUB" >> $GITHUB_OUTPUT
+          echo "newsub=$NEWSUB" >> "$GITHUB_OUTPUT"
           if [ "$NEW" = "$OLD" ]; then
-            echo "changed=false" >> $GITHUB_OUTPUT
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "changed=true" >> $GITHUB_OUTPUT
-            echo "new=$NEW" >> $GITHUB_OUTPUT
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "new=$NEW" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 3-way 重打全部补丁
+      - name: 3-way 重打全部补丁（逐个验特征）
         if: steps.chk.outputs.changed == 'true'
         id: patch
         run: |
@@ -54,61 +74,113 @@ jobs:
           cd /tmp/up
           : > /tmp/apply.log
           ok=true
-          for f in $PATCHES; do
-            echo "apply -3: $f" | tee -a /tmp/apply.log
-            if ! git apply -3 -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch" >> /tmp/apply.log 2>&1 ; then
-              echo "::error::conflict in $f"
-              ok=false
-              break
-            fi
-          done
-          echo "ok=$ok" >> $GITHUB_OUTPUT
-          tail -25 /tmp/apply.log || true
+          failed=""
 
-      - name: 落地
+          # 每个补丁落地后必须能在树上查到的特征；查不到 = 等于没打
+          marker() {
+            case "$1" in
+              01-new-files)                    test -f kernel/hook/ksu4k/lsm_stub_4x.c ;;
+              02-modify)                       grep -q "KSU4K_MIN_KERNEL" kernel/include/ksu4k_version.h ;;
+              03-manager-name-KSU4K)           grep -q "KSU4K" manager/app/build.gradle.kts ;;
+              04a-manager-bootpatch-ui)        grep -q "data object BootPatch" manager/app/src/main/java/me/weishu/kernelsu/ui/navigation3/Routes.kt ;;
+              04b-manager-bootpatch-code)      test -f manager/app/src/main/java/me/weishu/kernelsu/ui/util/BootImagePatcher.kt ;;
+              04c-manager-read-device-boot)    grep -q "bootdevice/by-name" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt ;;
+              04d-manager-direct-install)      grep -q "直接安装" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt ;;
+              04e-manager-split-patch-install) grep -q "① 修补" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt ;;
+              *) return 1 ;;
+            esac
+          }
+
+          for f in $PATCHES; do
+            echo "== apply -3: $f" | tee -a /tmp/apply.log
+            if ! git apply -3 --index -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch" >> /tmp/apply.log 2>&1; then
+              echo "::error::补丁 $f 应用失败（冲突或缺前像 blob）"
+              ok=false; failed="$f"; break
+            fi
+            if ! marker "$f"; then
+              echo "::error::补丁 $f 打完但特征不存在，视为未生效"
+              ok=false; failed="$f"; break
+            fi
+            echo "OK $f" | tee -a /tmp/apply.log
+          done
+
+          # 残留冲突标记 = 源码树有毒，宁可不同步
+          if [ "$ok" = "true" ]; then
+            if grep -rIl -m1 '^<<<<<<< ' --include='*.c' --include='*.h' --include='*.kt' . 2>/dev/null | head -3 | tee -a /tmp/apply.log | grep -q .; then
+              echo "::error::源码树里残留冲突标记"
+              ok=false; failed="${failed:-conflict-markers}"
+            fi
+          fi
+
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          tail -30 /tmp/apply.log || true
+
+      - name: 落地（全部校验通过才重建 SRC/src）
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
+          NOW=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          NEW='${{ steps.chk.outputs.new }}'
+          NEWSUB='${{ steps.chk.outputs.newsub }}'
+          CHANGED='${{ steps.chk.outputs.changed }}'
+          OK='${{ steps.patch.outputs.ok }}'
+
           git config user.name "KSU4K Bot"
           git config user.email "ksu4k-bot@users.noreply.github.com"
-          NOW=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-          NEW="${{ steps.chk.outputs.new }}"
-          NEWSUB="${{ steps.chk.outputs.newsub }}"
-          CHANGED="${{ steps.chk.outputs.changed }}"
-          OK="${{ steps.patch.outputs.ok }}"
-          if [ "$OK" = "true" ]; then
-            rm -rf SRC/src
-            mkdir -p SRC
-            rsync -a --exclude=.git /tmp/up/ SRC/src/
-            test -f SRC/src/kernel/Kbuild || { echo "::error::SRC/src/kernel 缺失"; exit 1; }
-            grep -q KSU4K SRC/src/manager/app/build.gradle.kts || { echo "::error::03 补丁未生效"; exit 1; }
-            echo "$NEW" > UPSTREAM.txt
-            echo "checked: $NOW" >> UPSTREAM.txt
+
+          if [ "$CHANGED" = "true" ] && [ "$OK" = "true" ]; then
+            # 先建到临时目录，校验通过再整体替换，避免中途失败留下半棵残树
+            rm -rf SRC/.src.new && mkdir -p SRC/.src.new
+            rsync -a --exclude=.git /tmp/up/ SRC/.src.new/
+            test -f SRC/.src.new/kernel/Kbuild || { echo "::error::重建结果缺 kernel/Kbuild"; exit 1; }
+            test -f SRC/.src.new/manager/app/build.gradle.kts || { echo "::error::重建结果缺 manager"; exit 1; }
+            rm -rf SRC/src && mv SRC/.src.new SRC/src
+            { echo "$NEW"; echo "checked: $NOW"; } > UPSTREAM.txt
             git add -A SRC/src UPSTREAM.txt
-            git commit -m "sync: 上游 ${NEW:0:9}（${NEWSUB}）源码已重建 [skip ci]" || true
+            git commit -m "sync: 上游 ${NEW:0:9}（${NEWSUB}）源码已重建 [skip ci]"
             git push
-            echo "跟上上游 $NEW"
-          else
-            OLD=$(head -1 UPSTREAM.txt 2>/dev/null || echo none)
-            STATUS=unchanged
-            if [ "$CHANGED" = "true" ]; then STATUS=conflict; fi
-            echo "$OLD" > UPSTREAM.txt
-            echo "checked: $NOW" >> UPSTREAM.txt
-            echo "status: $STATUS" >> UPSTREAM.txt
-            git add UPSTREAM.txt
-            git commit -m "chore: upstream check $NOW [skip ci]" || true
-            git push || true
-            echo "保持基线 $OLD（$STATUS）"
+            echo "已跟上上游 $NEW"
+            exit 0
           fi
 
-      - name: 冲突时开 issue
+          # 上游没动，或补丁打不上：不碰 SRC，只在长时间无活动时补一次心跳
+          LAST=$(git log -1 --format=%ct -- UPSTREAM.txt 2>/dev/null || echo 0)
+          AGE=$(( ( $(date +%s) - LAST ) / 86400 ))
+          echo "距上次 UPSTREAM.txt 提交 ${AGE} 天"
+          if [ "$AGE" -lt 25 ]; then
+            echo "不足 25 天，不写心跳（避免每天一个空提交）"
+            exit 0
+          fi
+          OLD=$(head -1 UPSTREAM.txt 2>/dev/null | tr -d '[:space:]' || echo none)
+          STATUS=unchanged
+          [ "$CHANGED" = "true" ] && STATUS=conflict
+          { echo "$OLD"; echo "checked: $NOW"; echo "status: $STATUS"; } > UPSTREAM.txt
+          git add UPSTREAM.txt
+          git commit -m "chore: upstream check ${NOW} [skip ci]" || true
+          git push || true
+          echo "心跳已写（基线保持 $OLD，状态 $STATUS）"
+
+      - name: 冲突时开 issue（同一条只留一个）
         if: steps.patch.outputs.ok == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEWSUB: ${{ steps.chk.outputs.newsub }}
+          FAILED: ${{ steps.patch.outputs.failed }}
         run: |
           set -euo pipefail
-          printf '自动 3-way 重打失败，日志尾：\n\n' > /tmp/body.md
-          tail -25 /tmp/apply.log >> /tmp/body.md || true
-          printf '\n本地处理：clone tiann/KernelSU 到该 commit，逐个 git apply -3，手工解冲突后重生成 patches/。\n' >> /tmp/body.md
-          gh issue create --title "上游 ${NEWSUB} 补丁冲突，需人工 rebase" --body-file /tmp/body.md || echo "::warning::issue 已存在或创建失败"
+          TITLE="上游 ${NEWSUB} 补丁冲突，需人工 rebase"
+          EXIST=$(gh issue list --state open --search "补丁冲突 in:title" --json number --jq '.[0].number // empty' || true)
+          {
+            echo "自动化卡在 \`${FAILED:-未知}\` 上，日志尾："
+            echo '```'
+            tail -30 /tmp/apply.log || true
+            echo '```'
+            echo "本地处理：clone tiann/KernelSU 到该 commit，逐个 \`git apply -3\`，手工解冲突后重生成 patches/，再手动跑一次 workflow_dispatch。"
+          } > /tmp/body.md
+          if [ -n "${EXIST:-}" ]; then
+            gh issue comment "$EXIST" --body-file /tmp/body.md
+            echo "已追加到已有 issue #$EXIST"
+          else
+            gh issue create --title "$TITLE" --body-file /tmp/body.md
+          fi
