@@ -1,7 +1,6 @@
 name: release-ksu4k
 
-# 构建管理器 APK，并把「完整源码树」一并作为 Release 资产发布（GPL-2.0 §3 要求）。
-
+# 构建管理器 APK，并把「APK + 完整源码树 + 校验和」作为 Release 资产发布。
 on:
   workflow_dispatch:
     inputs:
@@ -39,7 +38,7 @@ jobs:
           git clone --depth 200 https://github.com/tiann/KernelSU.git ksu 2>&1 | tail -2
           cd ksu
           git checkout -q "$UPSTREAM" || { echo "::warning::checkout 回退 HEAD"; git log --oneline -1; }
-          for f in 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install ; do
+          for f in 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install ; do
             echo "apply: $f"
             git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
           done
@@ -59,17 +58,16 @@ jobs:
           }
           ls -lh app/build/outputs/apk/debug/*.apk
 
-      - name: 整理产物（APK + 完整源码启动包）
+      - name: 整理产物（APK 在前）
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || 'v0.1.0' }}"
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
           cp "$APK" "KSU4K-${TAG}-debug.apk"
           tar --exclude='ksu/.git' -czf "/tmp/KSU4K-${TAG}-source.tar.gz" ksu patches SRC README.md LICENSE .github
-          zcat "/tmp/KSU4K-${TAG}-source.tar.gz" | tar -tf - | grep -c 'kernel/' || true
           du -h "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-source.tar.gz"
 
-      - name: 发 Release（二进制 + 完整源码 + 校验和）
+      - name: 发 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -78,16 +76,17 @@ jobs:
           sha256sum "KSU4K-${TAG}-debug.apk" "/tmp/KSU4K-${TAG}-source.tar.gz" | tee "SHA256SUMS-${TAG}.txt"
           NOTES=/tmp/notes.md
           {
-            echo "KSU4K ${TAG} — 基于 tiann/KernelSU main （${UPSTREAM}） + 4.x（4.4~4.19） 适配层。"
+            echo "## 下载哪个"
+            echo "- \`KSU4K-${TAG}-debug.apk\` —— 管理器，直接装手机（debug 签名，见下方限制）"
+            echo "- \`KSU4K-${TAG}-source.tar.gz\` —— 完整源码树（GPL-2.0 §3）"
+            echo "- \`SHA256SUMS-${TAG}.txt\` —— 校验和"
             echo ""
-            echo "## 管理器（标题 KSU4K）"
-            echo "- 「直接安装」：读本机 boot/init_boot 分区 → 替换 kernel 段 → dd 写回（需 root）"
-            echo "- 「修补」：生成新 boot.img，供 fastboot 刷"
-            echo "- 支持 boot header v0/v1/v2，page 对齐 + id 重算"
+            echo "## 管理器怎么用"
+            echo "- **修补**（还没 root）：选你备份出来的 boot.img / init_boot.img（boot_a、boot_b、init_boot_a、init_boot_b 都行）→ 选 KSU4K 的 Image → 生成新镜像 → fastboot 刷"
+            echo "- **直接安装**（已 root）：自动读本机 boot 分区、换内核、写回，重启生效"
             echo ""
-            echo "## 源码（GPL-2.0 §3）"
-            echo "- \`KSU4K-${TAG}-source.tar.gz\`：已打完全部补丁的**完整可编译源码树**（含 kernel、manager、patches、SRC）"
-            echo "- 校验和见 \`SHA256SUMS-${TAG}.txt\`"
+            echo "## 源码与上游"
+            echo "- 基于 tiann/KernelSU，基线见 \`UPSTREAM.txt\`；\`sync-upstream\` 每天自动 3-way 重打补丁并重建 \`SRC/src\`"
             echo ""
             echo "## 已知限制"
             echo "- APK 为 debug 签名，与内核 KSU_EXPECTED_HASH 不匹配，需自签 keystore 或关闭校验"
@@ -99,8 +98,8 @@ jobs:
           ASSETS="KSU4K-${TAG}-debug.apk /tmp/KSU4K-${TAG}-source.tar.gz SHA256SUMS-${TAG}.txt"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" $ASSETS --clobber
+            gh release edit "$TAG" --notes-file "$NOTES"
           else
-            gh release create "$TAG" $ASSETS \
-              --title "KSU4K ${TAG}" --notes-file $NOTES --target "$GITHUB_SHA"
+            gh release create "$TAG" $ASSETS --title "KSU4K ${TAG}" --notes-file "$NOTES" --target "$GITHUB_SHA"
           fi
           gh release view "$TAG" --json tagName,assets --jq '.tagName, (.assets[] | "\(.name)  \(.size)")'
