@@ -1,0 +1,55 @@
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt
+@@ -139,12 +139,18 @@
+             style = MaterialTheme.typography.bodyMedium,
+         )
+ 
++        Text("① 修补：用自己的 boot.img", style = MaterialTheme.typography.titleMedium)
++        Text("给还没 root 的机器：选备份出来的 boot.img → 选 Image → 生成新镜像，自己 fastboot 刷。", style = MaterialTheme.typography.bodySmall)
++
+         OutlinedButton(
+             onClick = { pickBoot.launch(arrayOf("application/octet-stream", "application/x-raw-disk-image", "*/*")) },
+             enabled = !busy,
+             modifier = Modifier.fillMaxWidth(),
+         ) { Text(if (bootName.isEmpty()) "选择 boot.img / init_boot.img" else "boot: $bootName") }
+ 
++        Text("② 直接安装：给已 root 的机器", style = MaterialTheme.typography.titleMedium)
++        Text("自动读本机 boot 分区、换内核、写回，重启生效。", style = MaterialTheme.typography.bodySmall)
++
+         Button(
+             onClick = {
+                 val k = kernelUri
+@@ -201,9 +207,8 @@
+             onClick = {
+                 val b = bootUri
+                 val k = kernelUri
+-                val devBoot = devBootFile
+-                if (k == null || (b == null && devBoot == null)) {
+-                    log = "准备不齐：要么选 boot.img，要么点上面从本机读；Image 也必须选。"
++                if (b == null || k == null) {
++                    log = "修补需要两样：你备份出来的 boot.img，和 KSU4K 编出的 Image。"
+                     return@Button
+                 }
+                 busy = true
+@@ -213,9 +218,9 @@
+                         runCatching {
+                             val dir = File(context.cacheDir, "bootpatch").apply { mkdirs() }
+                             val kernelFile = File(dir, "Image")
+-                            val bootImg: File = if (devBoot != null) devBoot else run {
++                            val bootImg: File = run {
+                                 val dst = File(dir, "boot.img")
+-                                context.contentResolver.openInputStream(b!!)?.use { input ->
++                                context.contentResolver.openInputStream(b)?.use { input ->
+                                     FileOutputStream(dst).use { input.copyTo(it) }
+                                 } ?: throw BootImagePatcher.PatchException("读不到 boot.img")
+                                 dst
+@@ -242,7 +247,7 @@
+                     }
+                 }
+             },
+-            enabled = !busy && (bootUri != null || devBootFile != null) && kernelUri != null,
++            enabled = !busy && bootUri != null && kernelUri != null,
+             modifier = Modifier.fillMaxWidth(),
+         ) { Text("修补：生成新 boot.img（供 fastboot 刷）") }
+ 
