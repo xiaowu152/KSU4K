@@ -1,0 +1,50 @@
+name: setup-signing
+
+# 首次运行：生成 KSU4K 自有签名证书（PKCS12），把 base64 与证书 SHA-256 提交进仓库。
+# 之后 manager / release 流水线都用这套签名，内核编译用同一 hash 作 KSU_EXPECTED_HASH。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/setup-signing.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成或复用签名
+        run: |
+          set -euo pipefail
+          if [ -f .github/ksu4k-keystore.b64 ] && [ -f SIGNING.txt ]; then
+            echo "已有签名，直接复用："
+            cat SIGNING.txt
+            exit 0
+          fi
+          openssl req -x509 -newkey rsa:2048 -nodes -days 10950 \
+            -keyout /tmp/key.pem -out /tmp/cert.pem \
+            -subj "/C=CN/O=KSU4K/CN=KSU4K"
+          openssl pkcs12 -export -in /tmp/cert.pem -inkey /tmp/key.pem -name ksu4k \
+            -out /tmp/ksu4k.p12 -passout pass:ksu4k123
+          base64 -w0 /tmp/ksu4k.p12 > .github/ksu4k-keystore.b64
+          HASH=$(openssl x509 -in /tmp/cert.pem -noout -fingerprint -sha256 | sed 's/.*=//' | tr -d ':')
+          {
+            echo "cert_sha256=$HASH"
+            echo "keystore=ksu4k.p12"
+            echo "alias=ksu4k"
+            echo "storepass=ksu4k123"
+            echo "note=内核编译时把 KSU_EXPECTED_HASH 设为 cert_sha256"
+          } > SIGNING.txt
+          head -3 SIGNING.txt
+          wc -c .github/ksu4k-keystore.b64
+          git config user.name "KSU4K Bot"
+          git config user.email "ksu4k-bot@users.noreply.github.com"
+          git add .github/ksu4k-keystore.b64 SIGNING.txt
+          git commit -m "sign: 生成项目自有签名证书（APK 与内核 hash 共用） [skip ci]"
+          git push
