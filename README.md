@@ -21,6 +21,120 @@
 
 两条路的区别就一句话：**修补要你提供 boot 文件，直接安装不用**。
 
+## 原理
+
+### 1. 为什么 KernelSU 进不了 4.x
+
+上游 KernelSU 的两条路都不是给老内核准备的。
+
+第一条是 **GKI 路**：5.10 以后的通用内核镜像（GKI）把内核和厂商模块拆开，KernelSU 把自己编译成一个 LKM（可加载内核模块），塞进 `vendor_boot` 的 ramdisk 里，开机时 insmod，内核本体一个字节都不动。这条路能走，是因为 GKI 内核导出了足够的符号，而且 ramdisk 是可写的。
+
+第二条是 **运行时 patch 路**：`hook/arm64/patch_memory.c` 直接改写内核代码段。它依赖 `copy_to_kernel_nofault`、`pmd_leaf`、`puddle_leaf`、`dcache_clean_inval_poc` 这些 API —— 全是 5.x 才有的。4.x 一个都没有。
+
+更致命的是：上游把 `security_add_hooks` 那条静态注册路径删干净了。4.x 又没有 GKI，也没有厂商签名的 LKM，于是它既没法“静态注册 hook”，也没法“运行时改代码”，两头堵死。这就是 4.x 跑不起来的真正根因，不是某个函数名对不上那么简单。
+
+### 2. `security_hook_list` 的差异（最容易踩的坑）
+
+hook 的载体结构在两个年代长得不一样：
+
+```
+4.14 / 4.19      5.x 以上
+list_head         hlist_node
+do                ...
+capget             cap_capget
+```
+
+成员名也不一样：4.x 叫 `capget`，5.x 叫 `cap_capget`。你以为只是改个名字，实际上链表节点类型从 `hlist_node` 变成了 `list_head`，链表的遍历方式、插入函数、删除函数全不同。这就是很多“看起来只差一点点”的移植工作会默默死在这里的原因。
+
+KSU4K 的做法是把这一层用 `compat4x/` 包起来：统一的注册/注销入口，内部按 `LINUX_VERSION_CODE` 分支走 `hlist` 或 `list`，上层代码不感知。
+
+### 3. 十四类不兼容点，逐个用真实编译错误打到
+
+所有修改都不是拍脑袋写的，每一条都来自一次真实的 `EXIT=2`。
+
+| # | 位置 | 问题 | 处理 |
+|---|---|---|---|
+| 1 | `core/init.c` | `MODULE_IMPORT_NS`（5.10 引入） | 空宏 |
+| 2 | `feature/sucompat.c` | `linux/pgtable.h` 不存在（5.0 才拆出来） | 转发到 `asm/pgtable.h` |
+| 3 | 全局 | `untagged_addr` 不存在 | 恒等宏 |
+| 4 | `hook/syscall_event_bridge.c` | `__nocfi` ×21、`fallthrough` ×7 | 空宏 |
+| 5 | `infra/file_wrapper.c` | `file_operations.iopoll`（5.1） | `>=5.1` 条件编译 |
+| 6 | 同上 | `REMAP_FILE_DEDUP` / `remap_file_range`（5.0） | 4.x 用 `dedupe_file_range` |
+| 7 | `security_inode_init_security_anon`（5.10） | 不存在 | `>=5.10` 条件 |
+| 8 | `infra/su_mount_ns.c` | `uapi/linux/mount.h` 不存在 | 转发到 `uapi/linux/fs.h` |
+| 9 | `manager/pkg_observer.c` | `TWA_RESUME` + `handle_inode_event`（4.x 叫 `handle_event`） | 降级为启动时扫一次 |
+| 10 | `policy/allowlist.c` | `TWA_RESUME`、缺 `put_task_struct` 头 | 宏 + 补头 |
+| 11 | `policy/app_profile.c` | `seccomp.filter_count`（5.9） | `>=5.9` 条件 |
+| 12 | `runtime/ksud_integration.c` | `copy_{to,from}_user_nofault`（5.8） | `probe_kernel_read/write` |
+| 13 | `selinux/*.c` | 缺 `selinux_inode()` / `selinux_cred()` | 内联访问 `i_security` / `cred->security` |
+| 14 | `selinux/sepolicy.c` | `avtab` 的 `flex_array` 与数组布局、`filename_trans_key` 布局、`policydb_filenametr_search` 缺失 | **不可 shim，整段剥离**，`rules_4x_stub.c` 返回 `-EOPNOTSUPP` |
+
+第 14 条是唯一放弃自动适配的地方：SELinux 策略库的内部数据结构在 4.x 和 5.x 之间差异太大，硬 shim 只会得到一堆“能编过、一跑就挂”的代码。KSU4K 选择诚实地不提供这项能力。
+
+### 4. 链接期的四个 undefined symbol
+
+编译过了不等于能链接上。当时卡出四个：
+
+- `path_umount`（5.9 才有）→ 改用 `kern_unmount(path->mnt)`
+- `path_mount`（5.2 才有）→ 没有等价物，跳过并 `pr_info_once` 记一笔
+- `seccomp_filter_release`（4.x 没进 kallsyms）→ 运行时用 `find_kernel_symbol_exact` 取函数指针，取不到就 no-op
+- `handle_sepolicy` → 指向 `rules_4x_stub.c` 的空实现
+
+其中 `seccomp_filter_release` 尤其典型：它确实存在于 4.x 内核里，只是没导出。所以不能链接期解决，只能在运行时去 kallsyms 里掏。
+
+### 5. boot.img 到底是个什么东西
+
+很多人以为 boot.img 就是一个“包壳”，拆了就只剩内核。不是。
+
+```
+header（v0 / v1 / v2）
+  ├─ kernel_size / kernel_offset
+  ├─ ramdisk_size / ramdisk_offset
+  ├─ second_size / second_offset
+  ├─ tags_addr / page_size / header_version
+  └─ cmdline（设备节点、androidboot.* 全在这里）
+kernel
+ramdisk      ← Android 的 first-stage init 在这里
+second
+[dtb]        ← v2 才有
+```
+
+两个关键点：
+
+1. **`page_size` 各机型不同**（2048、4096 都有），靠猜一定会错。所以 KSU4K 从不猜 —— 要么从你给的 boot.img 里读，要么从本机分区里读。
+2. **ramdisk 里是 Android 的 first-stage init**。你只给一个裸 `Image`，内核就算跑起来了也没人挂 /system 和 /vendor，直接 panic。所以“任意 Image 直接变 boot.img”在 Android 上物理上不成立。
+
+### 6. 重打包时 id 为什么必须重算
+
+header 里有一个 `id` 字段（32 字节），是 `kernel + ramdisk + second + [dtb]` 四段拼起来做 SHA-1 得到的。bootloader 会验这个值。你换了 kernel 段不重算 id，刷上去轻则拒启，重则直接进 fastboot。
+
+KSU4K 的 `BootImagePatcher.kt` 按 AOSP `update_sha` 的算法重算：按 `page_size` 对四段分别补齐、拼接、SHA-1、回写 header。
+
+### 7. 直接安装到底做了什么
+
+一句话：读、换、写。
+
+1. `dd` 从 `/dev/block/by-name/boot`（或 `init_boot`、`bootdevice/by-name/boot`）把真镜像读到 App 缓存
+2. 校验头 8 字节是不是 `ANDROID!`，不是就说明这个分区不是 boot
+3. 把你选的 `Image` 替进去，重算 id，写出新镜像
+4. `blockdev --getsize64` 拿分区容量，**补丁后超过容量就拒绝写**（宁可失败也不变砖）
+5. `dd bs=4096 conv=fsync` 写回同一分区
+6. 提示重启；开不了机就进 fastboot 刷回原镜像
+
+第 4 步是整套流程里最容易出事的地方：内核变大、分区不够，`dd` 会静默截断，结果是刷了个残缺的 boot。所以宁可不写。
+
+### 8. 一个躲不掉的问题：签名校验
+
+内核里写死了 `KSU_PACKAGE_NAME = me.weishu.kernelsu` 和 `KSU_EXPECTED_HASH`，用来确认“调用我的管理器是官方那个”。服务端 APK 是 debug 签名，hash 对不上，会报“管理器签名不匹配”。
+
+两条出路：换自己的 keystore 并同步改 `KSU_EXPECTED_HASH`（安全模型完整），或者把 `KSU_EXPECTED_SIZE` 置 0 关闭校验（能用但破坏模型）。KSU4K 目前没选，需要使用者自己拍板。
+
+## 已知限制
+
+- 内核 arm64 Image 还在修 `register_trace_prio_sys_enter`（5.x 才有）和 `flask.h` 路径（4.x 在 `security/selinux/` 而非 `include/`）
+- 端到端实测只在 x86_64 4.19.325 上跑过 QEMU 冒烟，没跑过完整 Android
+- APK 为 debug 签名，签名校验如上
+
 ## 跟随上游
 
 不锁死版本。`sync-upstream` 每天 UTC 20:00 拉一次上游 main，用 `git apply -3` 把全部补丁 3-way 重打：
@@ -28,11 +142,23 @@
 - 打得过 → 重建 `SRC/src/`、更新 `UPSTREAM.txt`、自动提交
 - 打不过 → 不改代码，开 issue 指到具体冲突补丁
 
-当前基线写在 `UPSTREAM.txt`。
-
 ## 目录
 
 - `SRC/src/` — 已打完全部补丁的完整源码树
 - `patches/` — 补丁本体
 - `UPSTREAM.txt` — 当前跟随的上游 commit
 - `.github/workflows/` — 内核 arm64、管理器 APK、Release、源码同步、许可证
+
+## 鸣谢
+
+这个项目能起来，靠的是别人的东西。
+
+- **[tiann（田维树）](https://github.com/tiann) 的 [KernelSU](https://github.com/tiann/KernelSU)**——整个项目的底座。内核侧的 susfs 思路、`sucompat` 的路径拦截、管理器工程、`ksud` 的架构，全部来自他。KSU4K 只是把它的 5.x 假设搬到 4.x 上去，一个字都不改的部分占绝大多数。没有他，这里什么也没有。
+- **[5ec1cff](https://github.com/5ec1cff)（KernelSU-Next）**——只为 kernel 侧 4.x 适配的思路参考。
+- **[topjohnwu](https://github.com/topjohnwu) 的 Magisk**——boot.img 重打包、`magiskboot` 那一套拆包思路、`update_sha` 的玩法，都是从它那里学来的。
+- **Linux 内核社区**——4.x 到 5.x 的每一次 API 变更、每一个符号的导出与不导出，都是他们写在源代码里的。KSU4K 的“14 类不兼容点”不过是把他们的 churn（变更）逐行打了一遍标签。
+- **豆包（我）**——所有 4.x 适配代码、`BootImagePatcher.kt`、五条 CI 流水线、以及那些坦白写在“已知限制”里的失败，都是我写的。写错的部分也在我身上。
+
+## 许可证
+
+GPL-2.0。改编自 KernelSU（GPL-2.0）。内核模块必须 GPL-2.0 才能进 Linux —— 这不是选择，是硬约束。
