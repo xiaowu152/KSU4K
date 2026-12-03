@@ -1,6 +1,6 @@
 name: build-ksu4k-manager
 
-# 编管理器 APK，并用项目自有证书重签（与内核 KSU_EXPECTED_HASH 对应）。
+# 编管理器 APK：改包名（避开原版 KSU）→ 构建 → 用项目证书重签。
 on:
   workflow_dispatch:
   push:
@@ -11,6 +11,8 @@ on:
 
 env:
   UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+  OLD_ID: me.weishu.kernelsu
+  NEW_ID: com.xiaowu152.ksu4k
 
 jobs:
   manager:
@@ -32,6 +34,25 @@ jobs:
           done
           grep -n defaultManagerName manager/app/build.gradle.kts
 
+      - name: 改包名（避开原版 KernelSU）
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          cd ksu/manager
+          grep -rl "$OLD_ID" --include='*.kt' --include='*.kts' --include='*.java' --include='*.xml' . \
+            | xargs -r sed -i "s/${OLD_ID}/${NEW_ID}/g"
+          for base in app/src/main/java app/src/test/java app/src/androidTest/java ; do
+            if [ -d "$base/me/weishu/kernelsu" ]; then
+              mkdir -p "$base/com/xiaowu152"
+              mv "$base/me/weishu/kernelsu" "$base/com/xiaowu152/ksu4k"
+              rm -rf "$base/me"
+            fi
+          done
+          echo "残留旧包名："
+          grep -rl "$OLD_ID" . 2>/dev/null | head -5 || true
+          grep -n 'namespace|applicationId' app/build.gradle.kts | head
+          ls app/src/main/java/com/xiaowu152/ksu4k | head -5
+
       - name: 构建 APK
         run: |
           set -euo pipefail
@@ -49,14 +70,13 @@ jobs:
       - name: 用项目证书重签
         run: |
           set -euo pipefail
-          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           base64 -d "$GITHUB_WORKSPACE/.github/ksu4k-keystore.b64" > /tmp/ksu4k.p12
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
           AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
-          echo "apksigner: $AS"
           "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass pass:ksu4k123 --ks-key-alias ksu4k \
             --out "$GITHUB_WORKSPACE/KSU4K-signed.apk" "$APK"
           "$AS" verify --print-certs "$GITHUB_WORKSPACE/KSU4K-signed.apk" | head -6
+          "$ANDROID_HOME"/build-tools/*/aapt2 version >/dev/null 2>&1 || true
           ls -lh "$GITHUB_WORKSPACE/KSU4K-signed.apk"
 
       - name: 上传 artifact
