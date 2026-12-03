@@ -32,7 +32,7 @@ jobs:
             echo "apply: $f"
             git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
           done
-          grep -n defaultManagerName manager/app/build.gradle.kts
+          grep -n defaultManagerName manager/app/build.gradle.kts || true
 
       - name: 改包名（避开原版 KernelSU）
         run: |
@@ -40,7 +40,7 @@ jobs:
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd ksu/manager
           grep -rl "$OLD_ID" --include='*.kt' --include='*.kts' --include='*.java' --include='*.xml' . \
-            | xargs -r sed -i "s/${OLD_ID}/${NEW_ID}/g"
+            | xargs -r sed -i "s/me\\.weishu\\.kernelsu/${NEW_ID}/g"
           for base in app/src/main/java app/src/test/java app/src/androidTest/java ; do
             if [ -d "$base/me/weishu/kernelsu" ]; then
               mkdir -p "$base/com/xiaowu152"
@@ -48,10 +48,9 @@ jobs:
               rm -rf "$base/me"
             fi
           done
-          echo "残留旧包名："
-          grep -rl "$OLD_ID" . 2>/dev/null | head -5 || true
-          grep -n 'namespace|applicationId' app/build.gradle.kts | head
-          ls app/src/main/java/com/xiaowu152/ksu4k | head -5
+          echo "残留旧包名文件数：$(grep -rl "$OLD_ID" . 2>/dev/null | wc -l)"
+          grep -nE 'namespace|applicationId' app/build.gradle.kts || true
+          ls app/src/main/java/com/xiaowu152/ksu4k 2>/dev/null | head -5 || true
 
       - name: 构建 APK
         run: |
@@ -76,7 +75,6 @@ jobs:
           "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass pass:ksu4k123 --ks-key-alias ksu4k \
             --out "$GITHUB_WORKSPACE/KSU4K-signed.apk" "$APK"
           "$AS" verify --print-certs "$GITHUB_WORKSPACE/KSU4K-signed.apk" | head -6
-          "$ANDROID_HOME"/build-tools/*/aapt2 version >/dev/null 2>&1 || true
           ls -lh "$GITHUB_WORKSPACE/KSU4K-signed.apk"
 
       - name: 上传 artifact
