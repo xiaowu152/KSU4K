@@ -1,18 +1,15 @@
 name: build-ksu4k-manager
-
-# 编管理器 APK：改包名（避开原版 KSU）→ 构建 → 用项目证书重签。
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "patches/**"
+      - "scripts/**"
       - ".github/workflows/build-manager-apk.yml"
 
 env:
   UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
-  OLD_ID: me.weishu.kernelsu
-  NEW_ID: com.xiaowu152.ksu4k
 
 jobs:
   manager:
@@ -32,25 +29,12 @@ jobs:
             echo "apply: $f"
             git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
           done
-          grep -n defaultManagerName manager/app/build.gradle.kts || true
 
       - name: 改包名（避开原版 KernelSU）
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
-          cd ksu/manager
-          grep -rl "$OLD_ID" --include='*.kt' --include='*.kts' --include='*.java' --include='*.xml' . \
-            | xargs -r sed -i "s/me\\.weishu\\.kernelsu/${NEW_ID}/g"
-          for base in app/src/main/java app/src/test/java app/src/androidTest/java ; do
-            if [ -d "$base/me/weishu/kernelsu" ]; then
-              mkdir -p "$base/com/xiaowu152"
-              mv "$base/me/weishu/kernelsu" "$base/com/xiaowu152/ksu4k"
-              rm -rf "$base/me"
-            fi
-          done
-          echo "残留旧包名文件数：$(grep -rl "$OLD_ID" . 2>/dev/null | wc -l)"
-          grep -nE 'namespace|applicationId' app/build.gradle.kts || true
-          ls app/src/main/java/com/xiaowu152/ksu4k 2>/dev/null | head -5 || true
+          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager"
 
       - name: 构建 APK
         run: |
