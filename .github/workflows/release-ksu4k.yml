@@ -1,7 +1,8 @@
 name: release-ksu4k
 
-# 构建管理器 APK：改包名 → 构建 → 项目证书重签 → 发 Release（APK + 完整源码树 + 校验和）。
+# 构建管理器 APK：改包名 → 构建 → （可选）项目证书重签 → 发 Release（APK + 完整源码树 + 校验和）。
 # 基线取自 UPSTREAM.txt（sync-upstream 只在补丁能全套打上时才推进它）。
+# 签名材料只从 Secrets 读，仓库里不再放任何 keystore。
 on:
   workflow_dispatch:
     inputs:
@@ -21,6 +22,8 @@ permissions:
 env:
   PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
   FALLBACK_UPSTREAM: "339c2ac700e71ed2f33067dab137fc5a74b56725"
+  PACKAGE_ID: "org.xiaowu152.ksu4k"
+  LEGACY_ASSETS: "KSU4K-v0.1.0-debug.apk KSU4K-v0.1.0-patches.zip"
 
 jobs:
   release:
@@ -70,7 +73,8 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
-          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager"
+          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager" "$PACKAGE_ID"
+          grep -q "$PACKAGE_ID" ksu/manager/app/build.gradle.kts || { echo "::error::包名没改成 $PACKAGE_ID"; exit 1; }
 
       - name: 构建 APK
         run: |
@@ -86,27 +90,45 @@ jobs:
           }
           ls -lh app/build/outputs/apk/debug/*.apk
 
-      - name: 用项目证书重签
+      - name: 重签（keystore 只从 Secrets 读，没有就出未签名包）
+        env:
+          KEYSTORE_B64: ${{ secrets.KSU4K_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KSU4K_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KSU4K_KEY_ALIAS }}
         run: |
           set -euo pipefail
-          base64 -d "$GITHUB_WORKSPACE/.github/ksu4k-keystore.b64" > /tmp/ksu4k.p12
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEYSTORE_PASS:-}" ]; then
+            echo "::warning::没有 KSU4K_KEYSTORE_B64 / KSU4K_KEYSTORE_PASS，跳过重签，产物为 debug 签名"
+            cp "$APK" "$GITHUB_WORKSPACE/signed.apk"
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/ksu4k.p12
           AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
-          "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass pass:ksu4k123 --ks-key-alias ksu4k \
+          "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass "pass:${KEYSTORE_PASS}" \
+            --ks-key-alias "${KEY_ALIAS:-ksu4k}" \
             --out "$GITHUB_WORKSPACE/signed.apk" "$APK"
-          "$AS" verify --print-certs "$GITHUB_WORKSPACE/signed.apk" | head -6
-          ls -lh "$GITHUB_WORKSPACE/signed.apk"
+          "$AS" verify --print-certs "$GITHUB_WORKSPACE/signed.apk" | head -6 | tee /tmp/cert.txt
+          rm -f /tmp/ksu4k.p12
+          echo "SIGNED=true" >> "$GITHUB_ENV"
 
       - name: 整理产物
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || 'v0.1.0' }}"
-          cp "$GITHUB_WORKSPACE/signed.apk" "KSU4K-${TAG}.apk"
+          if [ "${SIGNED}" = "true" ]; then
+            APKNAME="KSU4K-${TAG}.apk"
+          else
+            APKNAME="KSU4K-${TAG}-unsigned.apk"
+          fi
+          echo "APKNAME=$APKNAME" >> "$GITHUB_ENV"
+          cp "$GITHUB_WORKSPACE/signed.apk" "$APKNAME"
           rm -rf /tmp/pack && mkdir -p /tmp/pack/SRC
           rsync -a --exclude=.git ksu/ /tmp/pack/SRC/src/
           cp -r patches README.md LICENSE UPSTREAM.txt /tmp/pack/
           tar -czf "/tmp/KSU4K-${TAG}-source.tar.gz" -C /tmp/pack SRC patches README.md LICENSE UPSTREAM.txt
-          du -h "KSU4K-${TAG}.apk" "/tmp/KSU4K-${TAG}-source.tar.gz"
+          du -h "$APKNAME" "/tmp/KSU4K-${TAG}-source.tar.gz"
 
       - name: 发 Release
         env:
@@ -114,11 +136,16 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag || 'v0.1.0' }}"
-          sha256sum "KSU4K-${TAG}.apk" "/tmp/KSU4K-${TAG}-source.tar.gz" | tee "SHA256SUMS-${TAG}.txt"
+          sha256sum "$APKNAME" "/tmp/KSU4K-${TAG}-source.tar.gz" | tee "SHA256SUMS-${TAG}.txt"
           NOTES=/tmp/notes.md
+          if [ "${SIGNED}" = "true" ]; then
+            SIGN_LINE="项目自有证书签名"
+          else
+            SIGN_LINE="debug 签名（未配置项目证书）"
+          fi
           {
             echo "## 下载哪个"
-            echo "- \`KSU4K-${TAG}.apk\` —— 管理器，项目自有证书签名，包名 \`com.xiaowu152.ksu4k\`"
+            echo "- \`${APKNAME}\` —— 管理器，${SIGN_LINE}，包名 \`${PACKAGE_ID}\`"
             echo "- \`KSU4K-${TAG}-source.tar.gz\` —— 对应源码（GPL §3），\`SRC/src/\` 是打过全部补丁的完整树"
             echo "- \`SHA256SUMS-${TAG}.txt\` —— 校验和"
             echo ""
@@ -127,8 +154,9 @@ jobs:
             echo "- **直接安装**（已 root）：自动读本机 boot 分区、换内核、写回，重启生效"
             echo ""
             echo "## 包名与签名"
-            echo "- 包名 \`com.xiaowu152.ksu4k\`，不会与原版 KernelSU（\`me.weishu.kernelsu\`）互相覆盖"
-            echo "- 证书 SHA-256 见 \`SIGNING.txt\`，编内核时需把 \`KSU_EXPECTED_HASH\` 设为同一值"
+            echo "- 包名 \`${PACKAGE_ID}\`，不会与原版 KernelSU（\`me.weishu.kernelsu\`）互相覆盖"
+            echo "- 内核侧必须用同一个包名编译：\`make ... KSU_PACKAGE_NAME=${PACKAGE_ID}\`"
+            echo "- 若使用项目证书，\`KSU_EXPECTED_HASH\` 要设为该证书的 SHA-256"
             echo ""
             echo "## 源码与上游"
             echo "- 基线 commit：\`${UPSTREAM}\`"
@@ -141,7 +169,15 @@ jobs:
             echo "- 内核侧（\`kernel/\`）：**GPL-2.0**"
             echo "- 管理器侧（\`manager/\`、\`userspace/\`）：**GPL-3.0**，随上游，不可降为 GPL-2.0"
           } > $NOTES
-          ASSETS="KSU4K-${TAG}.apk /tmp/KSU4K-${TAG}-source.tar.gz SHA256SUMS-${TAG}.txt"
+          # 清掉上一版遗留的旧资产（改过名的文件 --clobber 删不掉）
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            for a in $LEGACY_ASSETS; do
+              if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$a"; then
+                gh release delete-asset "$TAG" "$a" -y && echo "已删除旧资产 $a"
+              fi
+            done
+          fi
+          ASSETS="$APKNAME /tmp/KSU4K-${TAG}-source.tar.gz SHA256SUMS-${TAG}.txt"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" $ASSETS --clobber
             gh release edit "$TAG" --notes-file "$NOTES"
