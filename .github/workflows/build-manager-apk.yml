@@ -10,6 +10,7 @@ on:
 
 env:
   UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+  PACKAGE_ID: org.xiaowu152.ksu4k
   REVOKED_CERT: "C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735"
 
 jobs:
@@ -35,7 +36,8 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
-          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager"
+          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager" "$PACKAGE_ID"
+          grep -q "$PACKAGE_ID" ksu/manager/app/build.gradle.kts || { echo "::error::包名没改成 $PACKAGE_ID"; exit 1; }
 
       - name: 注入吊销证书横幅
         run: |
