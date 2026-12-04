@@ -1,0 +1,33 @@
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt
+index 8fc104c..41b1a22 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/MainActivity.kt
+@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
+ import androidx.compose.foundation.layout.asPaddingValues
+ import androidx.compose.foundation.layout.consumeWindowInsets
+ import androidx.compose.foundation.layout.displayCutout
++import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.only
+ import androidx.compose.foundation.layout.systemBars
+@@ -274,12 +275,15 @@ class MainActivity : ComponentActivity() {
+                         }
+                     }
+ 
+-                    when (uiMode) {
+-                        UiMode.Material -> androidx.compose.material3.Scaffold(
+-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+-                        ) { navDisplay() }
++                    Box(Modifier.fillMaxSize()) {
++                        when (uiMode) {
++                            UiMode.Material -> androidx.compose.material3.Scaffold(
++                                containerColor = MaterialTheme.colorScheme.surfaceContainer
++                            ) { navDisplay() }
+ 
+-                        UiMode.Miuix -> Scaffold { navDisplay() }
++                            UiMode.Miuix -> Scaffold { navDisplay() }
++                        }
++                        RevokedCertBanner(Modifier.align(Alignment.TopCenter))
+                     }
+                     SideEffect { contentReady = true }
+                 }
