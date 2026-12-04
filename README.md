@@ -145,6 +145,8 @@ make KSU_PACKAGE_NAME=org.xiaowu152.ksu4k \
 
 另外，管理器里内置了一道运行时检查：启动时读自己的签名证书，如果发现用的是旧那张已吊销的证书，界面顶部直接挂一条红横幅——**“此证书已被吊销（C6BE2CDE…D735），此管理器可能是伪造的”**。因为旧私钥已经公开，任何人都能签出看起来一样的包，只能靠这条横幅提醒你换真包。
 
+最后提醒一点：这里的“签名”有两层意思，别搞混。APK 签名证明包没被换过，由 CI 用一把连作者本人都拿不到的私钥完成；commit 签名证明提交没被改过，由作者亲手敲。前者防伪造，后者防健忘，两者都不防手滑。
+
 ## 常见问题
 
 **Q：为什么不直接发一个能刷的 zip？**
@@ -155,6 +157,12 @@ A：不是。4K 是 *four kernel* 缩写：4 指 4.x 内核版本线，K 指 Ker
 
 **Q：为什么不支持 4.4 以下？**
 A：4.4 以下的 `security_hook_list` 连 `capget` 都没有，那不是移植，是考古。
+
+**Q：为什么不干脆写一个 shell 脚本把全部事情干完？**
+A：因为它最后一定会长成一个 300 行的 shell 脚本，而 300 行的 shell 脚本已经不算工具了，算一种生活状态。
+
+**Q：这个项目什么时候算完成？**
+A：当 `sync-upstream` 某天不再报冲突的时候。作者对此持谨慎乐观——主要是谨慎。
 
 **Q：这份 README 为什么这么长？**
 A：因为短的那一版被人批评过。这个理由已经足够。
@@ -191,6 +199,7 @@ A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”
 - 任何“应该能编过”的东西，都值得再跑一遍 CI；
 - 任何“应该能跑”的东西，都需要在真机上验证，否则只能叫猜测；
 - 任何“来不及了先提交”的时刻，都值得先停下来备份一次 boot；
+- 任何“就改一行”的改动，都值得先看一眼 `git diff`，因为通常不止一行；
 - `--force` 是给已经完全想清楚的人用的。作者目前还没有完全想清楚过。
 
 如果这份文档读起来有点不正常，那是因为写它的时候，屏幕上正有一个进度条在转，而作者就坐在那儿盯着它转。
@@ -201,6 +210,9 @@ A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”
 2. Linux Kernel. *Documentation/security/lsm.rst*. 4.x 分支.
 3. topjohnwu. *Magisk / magiskboot 源码*. GitHub.
 4. Rick Astley. *Never Gonna Give You Up*. RCA Records, 1987. [官方 MV](https://www.bilibili.com/video/BV1GJ411x7h7).
+5. IETF. *RFC 2324: Hyper Text Coffee Pot Control Protocol (HTCPCP/1.0)*. 1998. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc2324)
+6. Waitzman, D. *RFC 1149: A Standard for the Transmission of IP Datagrams on Avian Carriers*. 1990. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc1149)
+7. Munroe, R. *xkcd #2347: Dependency*. 2020. [xkcd.com](https://xkcd.com/2347/)
 
 ## 鸣谢
 
