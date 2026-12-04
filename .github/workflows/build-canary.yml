@@ -16,6 +16,7 @@ permissions:
 env:
   FALLBACK: 339c2ac700e71ed2f33067dab137fc5a74b56725
   PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
+  PACKAGE_ID: org.xiaowu152.ksu4k
   REVOKED_CERT: "C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735"
 
 jobs:
@@ -54,7 +55,8 @@ jobs:
       - name: 改包名
         run: |
           set -euo pipefail
-          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager"
+          bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager" "$PACKAGE_ID"
+          grep -q "$PACKAGE_ID" ksu/manager/app/build.gradle.kts || { echo "::error::包名没改成 $PACKAGE_ID"; exit 1; }
 
       - name: 注入吊销证书横幅
         run: |
@@ -96,6 +98,7 @@ jobs:
             "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass "pass:${KS_PASS}" --ks-key-alias ksu4k \
               --out KSU4K-canary.apk "$APK"
             "$AS" verify KSU4K-canary.apk > /dev/null && echo "签名校验通过"
+            rm -f /tmp/ksu4k.p12
           else
             echo "::warning::未配置 KSU4K_KEYSTORE_B64，canary 包为 debug 签名，不可对外发布"
             cp "$APK" KSU4K-canary.apk
@@ -109,8 +112,9 @@ jobs:
             echo "canary 构建（每次覆盖）"
             echo ""
             echo "- 上游基线: \`${BASELINE}\`"
-            echo "- 包名: \`com.xiaowu152.ksu4k\`"
-            echo "- 签名: 项目自有证书（与 main 一致）；用旧证书签的包会在界面顶部弹“证书已被吊销”横幅"
+            echo "- 包名: \`${PACKAGE_ID}\`"
+            echo "- 签名: 项目自有证书（与 main 一致）"
+            echo "- 旧证书已吊销：用旧证书签的包会在界面顶部挂红色横幅“此证书已被吊销，此管理器可能是伪造的”"
             echo "- 构建时间: ${BASE} UTC"
             echo "- 安装提示: 与正式版包名相同，可直接覆盖安装"
           } > $notes
