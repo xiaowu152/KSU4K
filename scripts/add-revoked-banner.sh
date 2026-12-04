@@ -113,4 +113,7 @@ open(p, 'w').write(s)
 print('MainActivity 注入完成')
 PY
 
-echo "横幅注入完成：$UI/RevokedCertBanner.kt"
+# 新文件的 package 必须跟 MainActivity 一致（可能已被 rename-package.sh 改过）
+PKG=$(grep -m1 '^package ' "$UI/MainActivity.kt" | sed 's/^package[[:space:]]*//; s/;.*//; s/[[:space:]]*$//')
+sed -i "1s|^package[[:space:]].*|package ${PKG}|" "$UI/RevokedCertBanner.kt"
+echo "横幅注入完成：$UI/RevokedCertBanner.kt（package=${PKG}）"
