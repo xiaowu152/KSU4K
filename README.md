@@ -40,7 +40,7 @@ hook 的载体结构在两个年代长得不一样：
 ```
 4.14 / 4.19      5.x 以上
 list_head         hlist_node
-do                ...
+fallthrough       do
 capget             cap_capget
 ```
 
@@ -123,31 +123,47 @@ KSU4K 的 `BootImagePatcher.kt` 按 AOSP `update_sha` 的算法重算：按 `pag
 
 第 4 步是整套流程里最容易出事的地方：内核变大、分区不够，`dd` 会静默截断，结果是刷了个残缺的 boot。所以宁可不写。
 
-### 8. 一个躲不掉的问题：签名校验
+### 8. 签名是怎么管的
 
-内核里写死了 `KSU_PACKAGE_NAME = me.weishu.kernelsu` 和 `KSU_EXPECTED_HASH`，用来确认“调用我的管理器是官方那个”。服务端 APK 是 debug 签名，hash 对不上，会报“管理器签名不匹配”。
+内核里写死了 `KSU_PACKAGE_NAME` 和 `KSU_EXPECTED_HASH`，用来确认“调用我的管理器是官方那个”。所以管理器的包名和签名证书，必须和编内核时传进去的值一致，否则会报“管理器签名不匹配”。
 
-两条出路：换自己的 keystore 并同步改 `KSU_EXPECTED_HASH`（安全模型完整），或者把 `KSU_EXPECTED_SIZE` 置 0 关闭校验（能用但破坏模型）。KSU4K 目前没选，需要使用者自己拍板。
+KSU4K 的做法：
+
+- 包名 `org.xiaowu152.ksu4k`，避开原版 `me.weishu.kernelsu`，两者可以共存，不会互相顶掉
+- 签名用项目自己的证书，**私钥只存在 GitHub Secrets**（`KSU4K_KEYSTORE_B64` / `KSU4K_KEYSTORE_PASS`），仓库里一个 keystore 都没有
+- CI 签名前先算 keystore 证书指纹，如果等于旧指纹（`C6BE2CDE…D735`）就直接报错拒绝签 —— 那张证书曾经明文提交进仓库，已经泄露，作废了
+- 当前有效证书 SHA-256：`F73DE64FB5C8C08B94DED02AE7E9C47939155DB5A493B6980425B9F17B98669A`，见 `SIGNING.txt`
+
+编内核时要跟上面完全对齐：
+
+```
+make KSU_PACKAGE_NAME=org.xiaowu152.ksu4k \
+     KSU_EXPECTED_HASH=F73DE64FB5C8C08B94DED02AE7E9C47939155DB5A493B6980425B9F17B98669A
+```
+
+另外，管理器里内置了一道运行时检查：启动时读自己的签名证书，如果发现用的是旧那张已吊销的证书，界面顶部直接挂一条红横幅——**“此证书已被吊销（C6BE2CDE…D735），此管理器可能是伪造的”**。因为旧私钥已经公开，任何人都能签出看起来一样的包，只能靠这条横幅提醒你换真包。
 
 ## 已知限制
 
 - 内核 arm64 Image 还在修 `register_trace_prio_sys_enter`（5.x 才有）和 `flask.h` 路径（4.x 在 `security/selinux/` 而非 `include/`）
-- 端到端实测只在 x86_64 4.19.325 上跑过 QEMU 冒烟，没跑过完整 Android
-- APK 为 debug 签名，签名校验如上
+- 端到端实测只在 x86_64 4.19.325 上跑过 QEMU 冒烟，没跑过完整 Android —— 没有 `/dev/kvm`，2 核 4G 的机器上跑不了真机内核替换
+- `canary` 分支跟上游最新 main 时，Gradle 编译会挂；固定基线 `339c2ac` 能编过。也就是说上游最新代码和 04x 管理器补丁的语义有冲突，还没逐条对齐
 
 ## 跟随上游
 
-不锁死版本。`sync-upstream` 每天 UTC 20:00 拉一次上游 main，用 `git apply -3` 把全部补丁 3-way 重打：
+不锁死版本。两条线：
 
-- 打得过 → 重建 `SRC/src/`、更新 `UPSTREAM.txt`、自动提交
-- 打不过 → 不改代码，开 issue 指到具体冲突补丁
+- `sync-upstream`（main）——每天北京时间 08:00 拉一次上游 main，用 `git apply -3` 把全部补丁 3-way 重打。打得过就重建 `SRC/src/`、推进 `UPSTREAM.txt`、自动提交；打不过就不改代码，开 issue 指到具体冲突的补丁
+- `build-canary`（canary 分支）——同样的 3-way 流程，但**始终跟上游最新 main**，每次跑成覆盖一个滚动 pre-release，专收新功能和不稳定实验
 
 ## 目录
 
 - `SRC/src/` — 已打完全部补丁的完整源码树
 - `patches/` — 补丁本体
+- `scripts/` — `rename-package.sh`（改包名）、`add-revoked-banner.sh`（注入吊销横幅）
+- `SIGNING.txt` — 当前证书指纹与已吊销证书记录
 - `UPSTREAM.txt` — 当前跟随的上游 commit
-- `.github/workflows/` — 内核 arm64、管理器 APK、Release、源码同步、许可证
+- `.github/workflows/` — 内核 arm64、管理器 APK、Release、源码同步、canary、许可证
 
 ## 鸣谢
 
@@ -158,6 +174,20 @@ KSU4K 的 `BootImagePatcher.kt` 按 AOSP `update_sha` 的算法重算：按 `pag
 - **[topjohnwu](https://github.com/topjohnwu) 的 Magisk**——boot.img 重打包、`magiskboot` 那一套拆包思路、`update_sha` 的玩法，都是从它那里学来的。
 - **Linux 内核社区**——4.x 到 5.x 的每一次 API 变更、每一个符号的导出与不导出，都是他们写在源代码里的。KSU4K 的“14 类不兼容点”不过是把他们的 churn（变更）逐行打了一遍标签。
 - **豆包（我）**——所有 4.x 适配代码、`BootImagePatcher.kt`、五条 CI 流水线、以及那些坦白写在“已知限制”里的失败，都是我写的。写错的部分也在我身上。
+
+### 以下是本不该出现在鸣谢里、但确实要感谢的
+
+这一段是应作者本人要求加的，属于纯粹的水字数行为，读不读都不影响你刷机。
+
+- **Rick Astley**——那位唱《Never Gonna Give You Up》的先生。逐日定时跑的两条流水线，每天早上把这首歌在我脑子里完整播放一遍，用最稳定的方式提醒我“永不放弃（构建）”。虽然最后一次真的该放弃的时候我没有放弃，所以现在多了一条红色横幅。
+- **那位把 keystore 用 base64 明文提交进仓库的天才**——也就是我。感谢他用最直接、最高效、成本最低的方式，给所有读者免费上了一堂供应链安全教育课：私钥一旦进了 git 历史，就再也不是私钥了，哪怕你事后删了文件。这堂课市场价不低，我这里免费。
+- **Dev-C++ 5.11 和 TDM-GCC 4.9.2**——让一个只会写 HTML 的人，在 2019 年的联想 B480 上误以为自己会 C 语言。那个 `#include <stdio.h>` 和那个 `Hello World`，是所有后续事故的起点。
+- **联想 B480**——2013 年出厂，后来加到 8G 内存、千兆网卡老化、风扇像拖拉机。它在上述所有编译失败的历史现场都全程在场，并且只是安静地发热。
+- **《三角洲行动》**——在 9008 端口救砖失败、TWRP 挂成黑屏、以及等 CI 转圈的那几个小时里，它是唯一的情绪出口。感谢它提供的“重新部署”按钮，比 fastboot 温柔得多。
+- **那台没有 `/dev/kvm` 的云主机**——2 核 4G，用它证明了“代码能编过”和“事情能跑通”是两个完全不同的概念。它没有骗我，是我一开始以为它可以。
+- **Windows 7 的蓝屏画面**——在所有 GUI 都不可靠的年代，它是唯一稳定、可预期、每次都能原样复现的界面。
+
+以上人员与产品均未参与本项目，也未同意被鸣谢。如有异议，请发 issue，我会把它移到“已知限制”里。
 
 ## 许可证
 
