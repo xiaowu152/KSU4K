@@ -2,6 +2,8 @@
 
 给 4.x 老内核（4.4 ~ 4.19）用的 KernelSU，基于 [tiann/KernelSU](https://github.com/tiann/KernelSU) 的最新 main。
 
+名字里的 **4K** 念作 *four kernel*：4 指 4.x 内核版本线，K 指 Kernel。不是 4K 分辨率。
+
 许可证 **GPL-2.0**（强传染，跟 Linux 内核、上游 KernelSU 一致）。完整源码在 `SRC/src/`。
 
 ## 两种用法
@@ -149,7 +151,7 @@ make KSU_PACKAGE_NAME=org.xiaowu152.ksu4k \
 A：因为不知道你是什么机型、什么分区表、什么 `page_size`。发一个通用 zip 出去，出事的是你，不是发的人。
 
 **Q：为什么叫 4K？是因为支持 4K 视频吗？**
-A：不是。4K 指适配的内核版本范围，4.4 到 4.19，跟分辨率无关。
+A：不是。4K 是 *four kernel* 缩写：4 指 4.x 内核版本线，K 指 Kernel。连起来就是“给 4.x 内核用的那一个”。念出来确实跟分辨率那个 4K 一模一样，但一个是内核，一个是像素。
 
 **Q：为什么不支持 4.4 以下？**
 A：4.4 以下的 `security_hook_list` 连 `capget` 都没有，那不是移植，是考古。
