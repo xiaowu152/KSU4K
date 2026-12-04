@@ -1,5 +1,13 @@
+# KSU4K 管理器签名
+
+## 当前有效证书（只存在 GitHub Secrets，仓库里没有任何 keystore）
+cert_sha256=F73DE64FB5C8C08B94DED02AE7E9C47939155DB5A493B6980425B9F17B98669A
+keystore=PKCS12
+key_alias=ksu4k
+secrets=KSU4K_KEYSTORE_B64（.p12 的 base64）, KSU4K_KEYSTORE_PASS, KSU4K_KEY_ALIAS
+note=编内核时把 KSU_EXPECTED_HASH 设为上面的 cert_sha256，否则管理器会被内核判为不匹配
+
+## 已吊销（REVOKED，绝对不要再用）
 cert_sha256=C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735
-keystore=ksu4k.p12
-alias=ksu4k
-storepass=ksu4k123
-note=内核编译时把 KSU_EXPECTED_HASH 设为 cert_sha256
+reason=旧 keystore 曾以明文 base64 提交到 .github/ksu4k-keystore.b64，已随 git 历史泄露
+behavior=用这张证书签的 APK，启动后界面顶部会挂红色横幅“此证书已被吊销，此管理器可能是伪造的”
