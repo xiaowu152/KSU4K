@@ -33,8 +33,6 @@
 
 更致命的是：上游把 `security_add_hooks` 那条静态注册路径删干净了。4.x 又没有 GKI，也没有厂商签名的 LKM，于是它既没法“静态注册 hook”，也没法“运行时改代码”，两头堵死。这就是 4.x 跑不起来的真正根因，不是某个函数名对不上那么简单。
 
-关于 4.x 到 5.x 之间内核接口的完整理程，请参阅[上游官方发布的内核版本演进说明](https://www.bilibili.com/video/BV1GJ411x7h7)，它的技术含量与本段落基本相当。
-
 ### 2. `security_hook_list` 的差异（最容易踩的坑）
 
 hook 的载体结构在两个年代长得不一样：
@@ -148,19 +146,19 @@ make KSU_PACKAGE_NAME=org.xiaowu152.ksu4k \
 ## 常见问题
 
 **Q：为什么不直接发一个能刷的 zip？**
-A：因为我不知道你是什么机型、什么分区表、什么 `page_size`。发一个通用 zip 出去，出事的是你，不是我。
+A：因为不知道你是什么机型、什么分区表、什么 `page_size`。发一个通用 zip 出去，出事的是你，不是发的人。
 
 **Q：为什么叫 4K？是因为支持 4K 视频吗？**
-A：不是。4K 指 4.x 内核版本。关于本项目命名的完整考据与历史沿革，参见[官方命名规范文档](https://www.bilibili.com/video/BV1GJ411x7h7)，其中第三章尤其关键。
+A：不是。4K 指适配的内核版本范围，4.4 到 4.19，跟分辨率无关。
 
 **Q：为什么不支持 4.4 以下？**
 A：4.4 以下的 `security_hook_list` 连 `capget` 都没有，那不是移植，是考古。
 
 **Q：这份 README 为什么这么长？**
-A：因为短的那一版被骂了。这个理由已经足够。
+A：因为短的那一版被人批评过。这个理由已经足够。
 
 **Q：刷完开不了机怎么办？**
-A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”里已经加粗强调过。现在请花五分钟重新审视自己的人生选择，然后带着备份回来。
+A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”里已经加粗强调过。
 
 ## 已知限制
 
@@ -195,6 +193,13 @@ A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”
 
 如果这份文档读起来有点不正常，那是因为写它的时候，屏幕上正有一个进度条在转，而作者就坐在那儿盯着它转。
 
+## 参考资料
+
+1. AOSP. *Boot Image Header v0 / v1 / v2*. `system/tools/mkbootimg/include/bootimg/bootimg.h`.
+2. Linux Kernel. *Documentation/security/lsm.rst*. 4.x 分支.
+3. topjohnwu. *Magisk / magiskboot 源码*. GitHub.
+4. Rick Astley. *Never Gonna Give You Up*. RCA Records, 1987. [官方 MV](https://www.bilibili.com/video/BV1GJ411x7h7).
+
 ## 鸣谢
 
 这个项目能起来，靠的是别人的东西。
@@ -207,14 +212,14 @@ A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”
 
 ### 以下是本不该出现在鸣谢里、但确实要感谢的
 
-- **Rick Astley**——唱《Never Gonna Give You Up》的那位。逐日定时跑的流水线每天早上把这首歌完整播放一遍，用最稳定的方式提醒大家“永不放弃（构建）”。[官方 MV 在此（Sony Music China，B 站）](https://www.bilibili.com/video/BV1GJ411x7h7)，建议设为每日站会背景音乐。
+- **Rick Astley**——唱《Never Gonna Give You Up》的那位。逐日定时跑的流水线每天早上把这首歌完整播放一遍，用最稳定的方式提醒大家“永不放弃（构建）”。
 - **那位把 keystore 用 base64 明文提交进仓库的天才**——也就是本项目的 CI。感谢它用最直接、成本最低的方式，免费上了一堂供应链安全教育课：私钥一旦进了 git 历史，就再也不是私钥了，哪怕事后删了文件。
 - **那台没有 `/dev/kvm` 的 2 核 4G 云主机**——用它证明了“代码能编过”和“事情能跑通”是两个完全不同的概念。它没有骗人，是一开始以为它可以。
 - **`git reflog`**——在所有“刚才那步到底生没生效”的时刻，它是唯一能把事情查清楚的东西。
 - **`git reset --hard`**——在“不该提交的东西已经提交了”之后，给人重新做人的机会。
 - **GitHub 的 404 页面**——每次从收藏夹点进已经不存在的 workflow，它都以同样的方式安慰人。
 - **咖啡**——在 08:00 定时任务挂掉、还得现场 debug 的那个早上，它比 CI 可靠。
-- **Windows 7 的蓝屏画面**——在所有 GUI 都不靠谱的年代，它是唯一稳定、可预期、每次都能原样复现的界面。
+- **Windows 7 的蓝屏画面**——在所有 GUI 都不可靠的年代，它是唯一稳定、可预期、每次都能原样复现的界面。
 
 以上人员、软件与产品均未参与本项目，也未同意被鸣谢。如有异议，请发 issue，会把它移到“已知限制”里。
 
