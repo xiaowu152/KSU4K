@@ -4,8 +4,10 @@
 set -euo pipefail
 
 ROOT="${1:?需要 KernelSU 源码根}"
-UI="$ROOT/manager/app/src/main/java/me/weishu/kernelsu/ui"
-test -f "$UI/MainActivity.kt" || { echo "找不到 $UI/MainActivity.kt"; exit 1; }
+# 改包名会把目录搬走，所以这里不写死路径，直接找 MainActivity.kt
+MA=$(find "$ROOT/manager/app/src/main/java" -name MainActivity.kt 2>/dev/null | head -1)
+test -n "$MA" || { echo "找不到 MainActivity.kt"; exit 1; }
+UI=$(dirname "$MA")
 
 cat > "$UI/RevokedCertBanner.kt" <<'KOTLIN'
 package me.weishu.kernelsu.ui
