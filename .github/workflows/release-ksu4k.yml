@@ -1,7 +1,6 @@
 name: release-ksu4k
 
-# 构建管理器 APK：改包名 → 构建 → （可选）项目证书重签 → 发 Release（APK + 完整源码树 + 校验和）。
-# 基线取自 UPSTREAM.txt（sync-upstream 只在补丁能全套打上时才推进它）。
+# 构建管理器 APK：改包名 → 注入吊销横幅 → 构建 → （可选）项目证书重签 → 发 Release。
 # 签名材料只从 Secrets 读，仓库里不再放任何 keystore。
 on:
   workflow_dispatch:
@@ -24,6 +23,7 @@ env:
   FALLBACK_UPSTREAM: "339c2ac700e71ed2f33067dab137fc5a74b56725"
   PACKAGE_ID: "org.xiaowu152.ksu4k"
   LEGACY_ASSETS: "KSU4K-v0.1.0-debug.apk KSU4K-v0.1.0-patches.zip"
+  REVOKED_CERT: "C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735"
 
 jobs:
   release:
@@ -76,6 +76,12 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager" "$PACKAGE_ID"
           grep -q "$PACKAGE_ID" ksu/manager/app/build.gradle.kts || { echo "::error::包名没改成 $PACKAGE_ID"; exit 1; }
 
+      - name: 注入吊销证书横幅
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          bash "$GITHUB_WORKSPACE/scripts/add-revoked-banner.sh" "$GITHUB_WORKSPACE/ksu"
+
       - name: 构建 APK
         run: |
           set -euo pipefail
@@ -105,11 +111,19 @@ jobs:
             exit 0
           fi
           printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/ksu4k.p12
+          FPR=$(openssl pkcs12 -in /tmp/ksu4k.p12 -passin "pass:${KEYSTORE_PASS}" -nokeys -clcerts 2>/dev/null \
+            | openssl x509 -outform DER | openssl dgst -sha256 -hex | sed 's/.*= //' | tr 'a-f' 'A-F')
+          echo "keystore cert_sha256=$FPR"
+          if [ "$FPR" = "$REVOKED_CERT" ]; then
+            echo "::error::这个证书已被吊销（曾泄露在仓库历史里），拒绝发布"
+            exit 1
+          fi
           AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
           "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass "pass:${KEYSTORE_PASS}" \
             --ks-key-alias "${KEY_ALIAS:-ksu4k}" \
             --out "$GITHUB_WORKSPACE/signed.apk" "$APK"
           "$AS" verify --print-certs "$GITHUB_WORKSPACE/signed.apk" | head -6 | tee /tmp/cert.txt
+          echo "APK_CERT_SHA256=$FPR" >> "$GITHUB_ENV"
           rm -f /tmp/ksu4k.p12
           echo "SIGNED=true" >> "$GITHUB_ENV"
 
@@ -139,9 +153,9 @@ jobs:
           sha256sum "$APKNAME" "/tmp/KSU4K-${TAG}-source.tar.gz" | tee "SHA256SUMS-${TAG}.txt"
           NOTES=/tmp/notes.md
           if [ "${SIGNED}" = "true" ]; then
-            SIGN_LINE="项目自有证书签名"
+            SIGN_LINE="项目自有证书签名，证书 SHA-256：\`${APK_CERT_SHA256}\`"
           else
-            SIGN_LINE="debug 签名（未配置项目证书）"
+            SIGN_LINE="debug 签名（未配置项目证书，不可对外发布）"
           fi
           {
             echo "## 下载哪个"
@@ -157,6 +171,10 @@ jobs:
             echo "- 包名 \`${PACKAGE_ID}\`，不会与原版 KernelSU（\`me.weishu.kernelsu\`）互相覆盖"
             echo "- 内核侧必须用同一个包名编译：\`make ... KSU_PACKAGE_NAME=${PACKAGE_ID}\`"
             echo "- 若使用项目证书，\`KSU_EXPECTED_HASH\` 要设为该证书的 SHA-256"
+            echo ""
+            echo "## 旧证书已吊销"
+            echo "- 早期版本用过的旧证书（\`C6BE2CDE…D735\`）曾随仓库泄露，现已作废"
+            echo "- 用旧证书签的包，装上去会在界面顶部弹红色横幅“此证书已被吊销，此管理器可能是伪造的”"
             echo ""
             echo "## 源码与上游"
             echo "- 基线 commit：\`${UPSTREAM}\`"
