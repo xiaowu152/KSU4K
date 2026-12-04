@@ -1,6 +1,6 @@
 name: build-canary
 
-# canary：新功能先进这里。自动跟上游最新 main，3-way 打补丁 → 改包名 → 构建 → 重签。
+# canary：新功能先进这里。自动跟上游最新 main，3-way 打补丁 → 改包名 → 注入吊销横幅 → 构建 → 重签。
 # 每次跑成直接覆盖一个滚动 pre-release（tag: canary），装手机就能试新。
 
 on:
@@ -16,6 +16,7 @@ permissions:
 env:
   FALLBACK: 339c2ac700e71ed2f33067dab137fc5a74b56725
   PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
+  REVOKED_CERT: "C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735"
 
 jobs:
   canary:
@@ -55,6 +56,11 @@ jobs:
           set -euo pipefail
           bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager"
 
+      - name: 注入吊销证书横幅
+        run: |
+          set -euo pipefail
+          bash "$GITHUB_WORKSPACE/scripts/add-revoked-banner.sh" "$GITHUB_WORKSPACE/ksu"
+
       - name: 构建 APK
         run: |
           set -euo pipefail
@@ -72,27 +78,41 @@ jobs:
       - name: 重签 + 发滚动 canary
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KS_B64: ${{ secrets.KSU4K_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KSU4K_KEYSTORE_PASS }}
         run: |
           set -euo pipefail
-          base64 -d "$GITHUB_WORKSPACE/.github/ksu4k-keystore.b64" > /tmp/ksu4k.p12
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
-          AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
-          "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass pass:ksu4k123 --ks-key-alias ksu4k \
-            --out KSU4K-canary.apk "$APK"
-          "$AS" verify --print-certs KSU4K-canary.apk | head -4
+          if [ -n "${KS_B64:-}" ]; then
+            printf '%s' "$KS_B64" | base64 -d > /tmp/ksu4k.p12
+            FPR=$(openssl pkcs12 -in /tmp/ksu4k.p12 -passin "pass:${KS_PASS}" -nokeys -clcerts 2>/dev/null \
+              | openssl x509 -outform DER | openssl dgst -sha256 -hex | sed 's/.*= //' | tr 'a-f' 'A-F')
+            echo "keystore cert_sha256=$FPR"
+            if [ "$FPR" = "$REVOKED_CERT" ]; then
+              echo "::error::这个证书已被吊销（曾泄露在仓库历史里），拒绝签名"
+              exit 1
+            fi
+            AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
+            "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass "pass:${KS_PASS}" --ks-key-alias ksu4k \
+              --out KSU4K-canary.apk "$APK"
+            "$AS" verify KSU4K-canary.apk > /dev/null && echo "签名校验通过"
+          else
+            echo "::warning::未配置 KSU4K_KEYSTORE_B64，canary 包为 debug 签名，不可对外发布"
+            cp "$APK" KSU4K-canary.apk
+          fi
           BASE=$(date -u +%Y%m%d-%H%M)
           bag=canary-$(git rev-parse --short HEAD)
-          assets="KSU4K-canary.apk KSU4K-canary-${bag}.apk"
           cp KSU4K-canary.apk "KSU4K-canary-${bag}.apk"
+          assets="KSU4K-canary.apk KSU4K-canary-${bag}.apk"
           notes=/tmp/n.md
           {
             echo "canary 构建（每次覆盖）"
             echo ""
             echo "- 上游基线: \`${BASELINE}\`"
             echo "- 包名: \`com.xiaowu152.ksu4k\`"
-            echo "- 签名: 项目自有证书（与 main 一致）"
+            echo "- 签名: 项目自有证书（与 main 一致）；用旧证书签的包会在界面顶部弹“证书已被吊销”横幅"
             echo "- 构建时间: ${BASE} UTC"
-            echo "- 安装提示: 与正式版包名相同，可直接覆盖安装；与正式版签名相同，不会冲突"
+            echo "- 安装提示: 与正式版包名相同，可直接覆盖安装"
           } > $notes
           if gh release view canary > /dev/null 2>&1; then
             gh release edit canary --notes-file $notes --prerelease
