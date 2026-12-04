@@ -10,6 +10,7 @@ on:
 
 env:
   UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+  REVOKED_CERT: "C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735"
 
 jobs:
   manager:
@@ -36,6 +37,12 @@ jobs:
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           bash "$GITHUB_WORKSPACE/scripts/rename-package.sh" "$GITHUB_WORKSPACE/ksu/manager"
 
+      - name: 注入吊销证书横幅
+        run: |
+          set -euo pipefail
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          bash "$GITHUB_WORKSPACE/scripts/add-revoked-banner.sh" "$GITHUB_WORKSPACE/ksu"
+
       - name: 构建 APK
         run: |
           set -euo pipefail
@@ -50,15 +57,31 @@ jobs:
           }
           ls -lh app/build/outputs/apk/debug/
 
-      - name: 用项目证书重签
+      - name: 重签（证书只存 Secrets，先确认未吊销）
+        env:
+          KS_B64: ${{ secrets.KSU4K_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KSU4K_KEYSTORE_PASS }}
         run: |
           set -euo pipefail
-          base64 -d "$GITHUB_WORKSPACE/.github/ksu4k-keystore.b64" > /tmp/ksu4k.p12
+          trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
+          if [ -z "${KS_B64:-}" ]; then
+            echo "::warning::未配置 KSU4K_KEYSTORE_B64，产物为 debug 签名，仅用于开发，不可发布"
+            cp "$APK" "$GITHUB_WORKSPACE/KSU4K-signed.apk"
+            exit 0
+          fi
+          printf '%s' "$KS_B64" | base64 -d > /tmp/ksu4k.p12
+          FPR=$(openssl pkcs12 -in /tmp/ksu4k.p12 -passin "pass:${KS_PASS}" -nokeys -clcerts 2>/dev/null \
+            | openssl x509 -outform DER | openssl dgst -sha256 -hex | sed 's/.*= //' | tr 'a-f' 'A-F')
+          echo "keystore cert_sha256=$FPR"
+          if [ "$FPR" = "$REVOKED_CERT" ]; then
+            echo "::error::这个证书已被吊销（曾泄露在仓库历史里），拒绝拿它签名"
+            exit 1
+          fi
           AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort | tail -1)
-          "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass pass:ksu4k123 --ks-key-alias ksu4k \
+          "$AS" sign --ks /tmp/ksu4k.p12 --ks-pass "pass:${KS_PASS}" --ks-key-alias ksu4k \
             --out "$GITHUB_WORKSPACE/KSU4K-signed.apk" "$APK"
-          "$AS" verify --print-certs "$GITHUB_WORKSPACE/KSU4K-signed.apk" | head -6
+          "$AS" verify "$GITHUB_WORKSPACE/KSU4K-signed.apk" > /dev/null && echo "签名校验通过"
           ls -lh "$GITHUB_WORKSPACE/KSU4K-signed.apk"
 
       - name: 上传 artifact
