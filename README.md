@@ -33,6 +33,8 @@ python3 tools/lkm-patcher.py boot.img boot-lkm.img --ko ksu.ko --uname-r "$(adb 
 
 工具只负责**打包和校验**，不替你编 ko。硬前提是 vermagic 逐字符一致、没开 `CONFIG_MODULE_SIG_FORCE`。细节、限制、出问题怎么查都在 [`docs/LKM.md`](docs/LKM.md)；想先确认工具本身没毛病，跑 `python3 tools/selftest.py`。
 
+反过来也行：`python3 tools/boot-to-ko.py boot.img -o out/` —— 从镜像里把现成的 ko 提取出来，或者（镜像里没有 ko 时）出一份编译配方。它读 v0/v1/v2 都行。
+
 ## 原理
 
 ### 1. 为什么 KernelSU 进不了 4.x
@@ -43,7 +45,7 @@ python3 tools/lkm-patcher.py boot.img boot-lkm.img --ko ksu.ko --uname-r "$(adb 
 
 第二条是 **运行时 patch 路**：`hook/arm64/patch_memory.c` 直接改写内核代码段。它依赖 `copy_to_kernel_nofault`、`pmd_leaf`、`puddle_leaf`、`dcache_clean_inval_poc` 这些 API —— 全是 5.x 才有的。4.x 一个都没有。
 
-更致命的是：上游把 `security_add_hooks` 那条静态注册路径删干了。4.x 又没有 GKI，也没有厂商签名的 LKM，于是它既没法“静态注册 hook”，也没法“运行时改代码”，两头堵死。这就是 4.x 跑不起来的真正根因，不是某个函数名对不上那么简单。
+更致命的是：上游把 `security_add_hooks` 那条静态注册路径删干净了。4.x 又没有 GKI，也没有厂商签名的 LKM，于是它既没法“静态注册 hook”，也没法“运行时改代码”，两头堵死。这就是 4.x 跑不起来的真正根因，不是某个函数名对不上那么简单。
 
 ### 2. `security_hook_list` 的差异（最容易踩的坑）
 
@@ -92,7 +94,7 @@ KSU4K 的做法是把这一层用 `compat4x/` 包起来：统一的注册/注销
 - `seccomp_filter_release`（4.x 没进 kallsyms）→ 运行时用 `find_kernel_symbol_exact` 取函数指针，取不到就 no-op
 - `handle_sepolicy` → 指向 `rules_4x_stub.c` 的空实现
 
-其中 `seccomp_filter_release` 尤其典型：它确实存在于 4.x 内核里，只是没导出。所以不能链接期解决，只能在运行时去 kallsyms 里捣。
+其中 `seccomp_filter_release` 尤其典型：它确实存在于 4.x 内核里，只是没导出。所以不能链接期解决，只能在运行时去 kallsyms 里掏。
 
 ### 5. boot.img 到底是个什么东西
 
@@ -129,7 +131,7 @@ KSU4K 的 `BootImagePatcher.kt` 按 AOSP `update_sha` 的算法重算：按 `pag
 1. `dd` 从 `/dev/block/by-name/boot`（或 `init_boot`、`bootdevice/by-name/boot`）把真镜像读到 App 缓存
 2. 校验头 8 字节是不是 `ANDROID!`，不是就说明这个分区不是 boot
 3. 把你选的 `Image` 替进去，重算 id，写出新镜像
-4. `blockdev --getsize64` 拿分区容量，**补丁后超过容量就拒绝写**（宁可失败也不变砰）
+4. `blockdev --getsize64` 拿分区容量，**补丁后超过容量就拒绝写**（宁可失败也不变砖）
 5. `dd bs=4096 conv=fsync` 写回同一分区
 6. 提示重启；开不了机就进 fastboot 刷回原镜像
 
@@ -186,7 +188,7 @@ A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想
 ## 已知限制
 
 - 内核 arm64 Image 还在修 `register_trace_prio_sys_enter`（5.x 才有）和 `flask.h` 路径（4.x 在 `security/selinux/` 而非 `include/`）
-- 端到端实测只在 x86_64 4.19.325 上跑过 QEMU 冲烟，没跑过完整 Android —— 没有 `/dev/kvm`，2 核 4G 的机器上跑不了真机内核替换
+- 端到端实测只在 x86_64 4.19.325 上跑过 QEMU 冒烟，没跑过完整 Android —— 没有 `/dev/kvm`，2 核 4G 的机器上跑不了真机内核替换
 - LKM 注入器只支持 header v0（4.x 老机绝大多数是 v0）；v1/v2 直接拒绝，不做半成品
 - `canary` 分支跟上游最新 main 时，Gradle 编译会挂；固定基线 `339c2ac` 能编过。也就是说上游最新代码和 04x 管理器补丁的语义有冲突，还没逐条对齐
 
@@ -202,7 +204,7 @@ A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想
 - `SRC/src/` — 已打完全部补丁的完整源码树
 - `patches/` — 补丁本体
 - `scripts/` — `rename-package.sh`（改包名）、`add-revoked-banner.sh`（注入吊销横幅）
-- `tools/` — `lkm-patcher.py`（把 ko 注入 boot.img）、`selftest.py`（自测，不需真机）
+- `tools/` — `lkm-patcher.py`（ko → boot.img，注入）、`boot-to-ko.py`（boot.img → ko，提取或出配方）、`selftest.py`（自测 14 项，不需真机）
 - `docs/LKM.md` — LKM 模式的前提、用法、加载时机、已知限制
 - `SIGNING.txt` — 当前证书指纹与已吊销证书记录
 - `UPSTREAM.txt` — 当前跟随的上游 commit
@@ -234,7 +236,7 @@ A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想
 
 这个项目能起来，靠的是别人的东西。
 
-- **[tiann（田维树）](https://github.com/tiann) 的 [KernelSU](https://github.com/tiann/KernelSU)**——整个项目的底座。内核侧的 susfs 思路、`sucompat` 的路径拦截、管理器工程、`ksud` 的架构，全部来自他。KSU4K 只是把它的 5.x 假设搬到 4.x 上去，一个字都不改的部分占绠大多数。没有他，这里什么也没有。
+- **[tiann（田维树）](https://github.com/tiann) 的 [KernelSU](https://github.com/tiann/KernelSU)**——整个项目的底座。内核侧的 susfs 思路、`sucompat` 的路径拦截、管理器工程、`ksud` 的架构，全部来自他。KSU4K 只是把它的 5.x 假设搬到 4.x 上去，一个字都不改的部分占绝大多数。没有他，这里什么也没有。
 - **[5ec1cff](https://github.com/5ec1cff)（KernelSU-Next）**——只为 kernel 侧 4.x 适配的思路参考。
 - **[topjohnwu](https://github.com/topjohnwu) 的 Magisk**——boot.img 重打包、`magiskboot` 那一套拆包思路、`update_sha` 的玩法，都是从它那里学来的。
 - **Linux 内核社区**——4.x 到 5.x 的每一次 API 变更、每一个符号的导出与不导出，都是他们写在源代码里的。KSU4K 的“14 类不兼容点”不过是把他们的 churn（变更）逐行打了一遍标签。
