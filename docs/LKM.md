@@ -4,6 +4,8 @@ KSU4K 常规路子是"打补丁 → 重编 Image → 刷内核"。这条路要�
 
 LKM 模式换一条：**内核不动**，只把 `ksu.ko` 塞进 boot.img 的 ramdisk，由 init 在启动阶段加载。
 
+仓库里有反、正两个方向：`tools/lkm-patcher.py` 是 ko → boot.img，`tools/boot-to-ko.py` 是 boot.img → ko。
+
 ## 这个工具干什么、不干什么
 
 它只做三件事：**校验 ko → 注入 ramdisk → 重打包 boot.img 并重算 header id**。
@@ -54,11 +56,32 @@ early-init 是首选——那时 `/system` 还没挂载，`insmod` 只能在 ram
 
 加载指令默认**追加到 `init.rc` 末尾**，不是丢个独立文件等你去 import。init 允许多个同名 action，追加的 `on early-init` 会跟原有的依次执行。
 
+## 反方向：从一个 boot.img 拿到 ko
+
+`tools/boot-to-ko.py` 是相反的方向 —— 输入一个 boot.img，输出 ko。
+
+```bash
+python3 tools/boot-to-ko.py boot.img -o out/
+```
+
+它会做两件完全不同的事，取决于镜像里有没有 ko：
+
+**镜像的 ramdisk 里已经有 ko**（比如别人做过 LKM 的镜像，或者厂商内置了模块）
+→ 直接提取到 `out/`，打印每个 ko 的 vermagic，再和内核 Image 里扫到的 `Linux version` 对一遍。对不上会明确告诉你"这个 ko 加载不进这台机器"，退出码 3。
+
+**镜像里没有 ko**
+→ 不会假装能变出来。它输出一份编译配方到 `out/build-recipe/`：`vermagic.txt`（目标版本串）、`build.sh`（一键编译脚本）、`README.txt`（前提清单）。
+
+为什么第二种只能给配方：boot.img 里只有 header、Image、ramdisk。内核源码、`Module.symvers`、编译产物都不在里面。**ko 是从源码编出来的，不存在"从 boot.img 反推"这回事**，谁说能谁就是在骗人。
+
+顺带一提，它读 header 比注入器宽：v0、v1、v2 都能解析（只读，不重打包，所以没有注入器那条 v0 限制）。
+
 ## 已知限制（照实说）
 
-- **只支持 header v0**。v1/v2 布局不同（多了 recovery_dtbo、dtb 偏移也变），硬做会产出刷了开不了机的包，所以直接报错拒绝。
+- **注入器只支持 header v0**。v1/v2 布局不同（多了 recovery_dtbo、dtb 偏移也变），硬做会产出刷了开不了机的包，所以直接报错拒绝。注意 `boot-to-ko.py` 那边是只读解析，v1/v2 都能读 —— 两个工具的边界不一样，别混。
 - **压缩只认 gzip / 未压缩**。lz4、lzma 要调系统命令（`lz4`、`xz`），本机没装就报错退出。
-- **没在真机上验证过**。全部测试都跑在自造样本镜像上（`tools/selftest.py` 可复现），字节层面全对：内核段 sha256 不变、注入的 ko 内容一致、header id 重算后自洽。但"字节对"和"能开机"是两件事。
+- **没在真机上验证过**。全部测试都跑在自造样本镜像上（`tools/selftest.py` 可复现，14 项），字节层面全对：内核段 sha256 不变、注入的 ko 内容一致、header id 重算后自洽、提取出来的 ko 与原文件逐字节相同。但"字节对"和"能开机"是两件事。
+- **boot-to-ko.py 的配方不是 ko**。它只告诉你该编成什么样，`build.sh` 得你自己配上内核源码去跑。
 - **boot.img 有 AVB 校验的机器**要额外处理，否则改了镜像过不了 verified boot。这个工具不管。
 
 ## 出问题往哪看
