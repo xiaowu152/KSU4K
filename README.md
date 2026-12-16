@@ -185,6 +185,15 @@ A：`fastboot flash boot 你备份的原镜像`。备份这一步在“修补”
 **Q：LKM 模式和修补模式选哪个？**
 A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想碰内核本体，就用 LKM。两者都是拿到同一个 boot.img 去刷，区别只是里头换的是 Image 还是一个 ramdisk 里的 ko。
 
+**Q：那支持 4.20 内核吗？**
+A：Linux 没有 4.20。4.19 之后它直接改名叫 5.0 了。所以 4.x 的天花板是版本号自己跳过去的，不是我们挑的。
+
+**Q：编译要多久？**
+A：取决于你的机器。2 核 4G 的话，你可以先去泡杯咖啡、洗个澡，回来刚好赶上它报错。
+
+**Q：能不能在我手机上跑？**
+A：能，前提是：4.x 内核、能解锁 bootloader、愿意承担刷砖风险。三条缺一条，你需要的就不是这个项目，是耐心。
+
 ## 已知限制
 
 - 内核 arm64 Image 还在修 `register_trace_prio_sys_enter`（5.x 才有）和 `flask.h` 路径（4.x 在 `security/selinux/` 而非 `include/`）
@@ -222,6 +231,8 @@ A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想
 
 如果这份文档读起来有点不正常，那是因为写它的时候，屏幕上正有一个进度条在转，而作者就坐在那儿盯着它转。
 
+如果你一路读到了这里，恭喜。你已经读完了比 `patches/` 里任何一个 diff 都长的东西。
+
 ## 参考资料
 
 1. AOSP. *Boot Image Header v0 / v1 / v2*. `system/tools/mkbootimg/include/bootimg/bootimg.h`.
@@ -231,6 +242,9 @@ A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想
 5. IETF. *RFC 2324: Hyper Text Coffee Pot Control Protocol (HTCPCP/1.0)*. 1998. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc2324)
 6. Waitzman, D. *RFC 1149: A Standard for the Transmission of IP Datagrams on Avian Carriers*. 1990. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc1149)
 7. Munroe, R. *xkcd #2347: Dependency*. 2020. [xkcd.com](https://xkcd.com/2347/)
+8. IETF. *RFC 1925: The Twelve Networking Truths*. 1996. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc1925)
+9. IETF. *RFC 2549: IP over Avian Carriers with Quality of Service*. 1999. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc2549)
+10. IETF. *RFC 2795: The Infinite Monkey Protocol Suite (IMPS)*. 2000. [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc2795)
 
 ## 鸣谢
 
@@ -248,6 +262,11 @@ A：能编出 Image 就用修补，那是主路。只能编出 ko、或者不想
 - **那台没有 `/dev/kvm` 的 2 核 4G 云主机**——用它证明了“代码能编过”和“事情能跑通”是两个完全不同的概念。它没有骗人，是一开始以为它可以。
 - **`boot.img` 的 header 定义**——AOSP 用三个版本的 header 结构体，教会了所有人一件事：同一个字段，可以有三个不同的偏移量，而且都叫 `kernel_size`。
 - **`git reflog`**——在所有“刚才那步到底生没生效”的时刻，它是唯一能把事情查清楚的东西。
+- **`/dev/null`**——整个项目里唯一一个从不拒绝你的地方。
+- **`chmod 755`**——给一个文件权力，它就能跑起来。Linux 世界里最朴素的授权模型。
+- **`make -j$(nproc)`**——在 2 核 4G 的机器上，它让“并行”这个词有了喜剧色彩。
+- **`timeout`**——每条实验性命令都配一个。这不叫胆小，这叫给失败留一个体面的退出码。
+- **那条从 08:00 跑到 08:03 的定时任务**——它证明了“每天都会跑”和“每天都能跑成”之间，还隔着三次重试。
 
 以上人员、软件与产品均未参与本项目，也未同意被鸣谢。如有异议，请发 issue，会把它移到“已知限制”里。
 
