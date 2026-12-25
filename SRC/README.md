@@ -9,7 +9,7 @@ KSU4K 的源码不是一份独立工程，而是「上游 KernelSU + 一组补�
 ./SRC/build-src.sh ~/ksu4k   # 或自己指定目录
 ```
 
-脚本做的事：克隆 `tiann/KernelSU` → `git checkout 339c2ac` → 按顺序应用 `patches/` 下全部补丁（`01`~`04d`）。
+脚本做的事：克隆 `tiann/KernelSU` → `git checkout $(head -1 UPSTREAM.txt)` → 调 `scripts/apply-patches.sh`，按 `patches/series` 的顺序应用全部补丁。
 
 ## 补丁对应关系
 
@@ -22,6 +22,9 @@ KSU4K 的源码不是一份独立工程，而是「上游 KernelSU + 一组补�
 | `04b-manager-bootpatch-code.patch` | `BootImagePatcher.kt`（boot v0/v1/v2 解包重打包）+ 页面骨架 |
 | `04c-manager-read-device-boot.patch` | 从本机 boot/init_boot 分区读镜像 |
 | `04d-manager-direct-install.patch` | 「直接安装」写回分区 / 「修补」出文件 |
+| `04e-manager-split-patch-install.patch` | 页面拆成「① 修补 / ② 直接安装」两个入口 |
+
+应用顺序以 `patches/series` 为准（单一来源），脚本和 workflow 都从那里读。
 
 ## 编译
 

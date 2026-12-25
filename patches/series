@@ -1,0 +1,12 @@
+# 补丁应用顺序（单一来源）。所有脚本和 workflow 都从这里读，不再各写一份清单。
+# 格式：每行一个补丁名（不含 .patch），# 开头是注释。
+#
+# 01 / 02 是内核侧；03 往后的 04x 是管理器侧。
+01-new-files
+02-modify
+03-manager-name-KSU4K
+04a-manager-bootpatch-ui
+04b-manager-bootpatch-code
+04c-manager-read-device-boot
+04d-manager-direct-install
+04e-manager-split-patch-install
