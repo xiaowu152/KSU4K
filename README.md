@@ -35,6 +35,8 @@ python3 tools/lkm-patcher.py boot.img boot-lkm.img --ko ksu.ko --uname-r "$(adb 
 
 反过来也行：`python3 tools/boot-to-ko.py boot.img -o out/` —— 从镜像里把现成的 ko 提取出来，或者（镜像里没有 ko 时）出一份编译配方。它读 v0/v1/v2 都行。
 
+编出了新的内核 Image、只想把它换进 boot.img（不碰设备分区）：`python3 tools/pack-boot-img.py --boot boot.img --kernel Image --out boot.ksu4k.img`，v0 only。
+
 ## 原理
 
 ### 1. 为什么 KernelSU 进不了 4.x
@@ -211,13 +213,13 @@ A：能，前提是：4.x 内核、能解锁 bootloader、愿意承担刷砖风�
 ## 目录
 
 - `SRC/src/` — 已打完全部补丁的完整源码树
-- `patches/` — 补丁本体
-- `scripts/` — `rename-package.sh`（改包名）、`add-revoked-banner.sh`（注入吊销横幅）
-- `tools/` — `lkm-patcher.py`（ko → boot.img，注入）、`boot-to-ko.py`（boot.img → ko，提取或出配方）、`selftest.py`（自测 14 项，不需真机）
-- `docs/LKM.md` — LKM 模式的前提、用法、加载时机、已知限制
+- `patches/` — 补丁本体；`patches/series` 是应用顺序的**唯一来源**，脚本和 CI 都读它
+- `scripts/` — `apply-patches.sh`（按 series 打补丁）、`rename-package.sh`（改包名）、`add-revoked-banner.sh`（注入吊销横幅）
+- `tools/` — 三个薄入口 `lkm-patcher.py`（ko → boot.img，注入）、`boot-to-ko.py`（boot.img → ko，提取或出配方）、`pack-boot-img.py`（Image → boot.img）；实现全在 `tools/ksu4k/` 包里（bootimg / cpio / compression / vermagic / patcher / boot2ko / packboot / cli）；`selftest.py`（自测 22 项，不需真机）
+- `docs/LKM.md` — LKM 模式的前提、用法、加载时机、已知限制、工具链结构
 - `SIGNING.txt` — 当前证书指纹与已吊销证书记录
 - `UPSTREAM.txt` — 当前跟随的上游 commit
-- `.github/workflows/` — 内核 arm64、管理器 APK、Release、源码同步、canary、许可证
+- `.github/workflows/` — 内核 arm64、管理器 APK、Release、源码同步、canary、许可证、工具自测
 
 ## 关于作者
 
