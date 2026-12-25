@@ -27,10 +27,7 @@ jobs:
           git clone --depth 200 https://github.com/tiann/KernelSU.git ksu 2>&1 | tail -3
           cd ksu
           git checkout -q "$UPSTREAM"
-          for f in 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install ; do
-            echo "apply: $f"
-            git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
-          done
+          bash "$GITHUB_WORKSPACE/scripts/apply-patches.sh" "$GITHUB_WORKSPACE/ksu" --manager-only
 
       - name: 改包名（避开原版 KernelSU）
         run: |

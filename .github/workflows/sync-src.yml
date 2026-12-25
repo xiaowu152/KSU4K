@@ -13,9 +13,6 @@ on:
 permissions:
   contents: write
 
-env:
-  UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
-
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -27,15 +24,14 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
+          UPSTREAM=$(head -1 UPSTREAM.txt 2>/dev/null | tr -d '[:space:]' || true)
+          UPSTREAM=${UPSTREAM:-339c2ac700e71ed2f33067dab137fc5a74b56725}
+          echo "UPSTREAM=$UPSTREAM" >> "$GITHUB_ENV"
+          echo "基线：$UPSTREAM"
           git clone --depth 200 https://github.com/tiann/KernelSU.git /tmp/up 2>&1 | tail -2
           cd /tmp/up
           git checkout -q "$UPSTREAM" || { echo "::error::找不到 $UPSTREAM"; exit 1; }
-          for f in 01-new-files 02-modify \
-                   03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code \
-                   04c-manager-read-device-boot 04d-manager-direct-install ; do
-            echo "apply: $f"
-            git apply -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch"
-          done
+          bash "$GITHUB_WORKSPACE/scripts/apply-patches.sh" "$PWD"
           echo "全部补丁已应用"
           git diff --stat | tail -3 || true
 

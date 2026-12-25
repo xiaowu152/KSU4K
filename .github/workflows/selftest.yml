@@ -1,0 +1,27 @@
+name: selftest
+
+# 工具链改了就跑一遍 tools/selftest.py（纯标准库，几秒钟）。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/**"
+      - "patches/series"
+      - ".github/workflows/selftest.yml"
+  pull_request:
+    paths:
+      - "tools/**"
+  workflow_dispatch:
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 跑自测
+        run: |
+          python3 --version
+          python3 tools/selftest.py
