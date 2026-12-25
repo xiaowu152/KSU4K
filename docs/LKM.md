@@ -4,7 +4,7 @@ KSU4K 常规路子是"打补丁 → 重编 Image → 刷内核"。这条路要�
 
 LKM 模式换一条：**内核不动**，只把 `ksu.ko` 塞进 boot.img 的 ramdisk，由 init 在启动阶段加载。
 
-仓库里有反、正两个方向：`tools/lkm-patcher.py` 是 ko → boot.img，`tools/boot-to-ko.py` 是 boot.img → ko。
+仓库里有反、正两个方向：`tools/lkm-patcher.py` 是 ko → boot.img，`tools/boot-to-ko.py` 是 boot.img → ko。实现都在 `tools/ksu4k/` 包里（`patcher.py` / `boot2ko.py` / `bootimg.py` / `cpio.py`），这两个文件只是薄入口，另有 `tools/pack-boot-img.py`（Image → boot.img，见文末）。
 
 ## 这个工具干什么、不干什么
 
@@ -74,13 +74,15 @@ python3 tools/boot-to-ko.py boot.img -o out/
 
 为什么第二种只能给配方：boot.img 里只有 header、Image、ramdisk。内核源码、`Module.symvers`、编译产物都不在里面。**ko 是从源码编出来的，不存在"从 boot.img 反推"这回事**，谁说能谁就是在骗人。
 
+`--recipe` 强制只要配方（即使镜像里本来就有 ko，也只看不提取）；`--extract` 强制只提取（镜像里没有 ko 时退出码非 0）。
+
 顺带一提，它读 header 比注入器宽：v0、v1、v2 都能解析（只读，不重打包，所以没有注入器那条 v0 限制）。
 
 ## 已知限制（照实说）
 
-- **注入器只支持 header v0**。v1/v2 布局不同（多了 recovery_dtbo、dtb 偏移也变），硬做会产出刷了开不了机的包，所以直接报错拒绝。注意 `boot-to-ko.py` 那边是只读解析，v1/v2 都能读 —— 两个工具的边界不一样，别混。
-- **压缩只认 gzip / 未压缩**。lz4、lzma 要调系统命令（`lz4`、`xz`），本机没装就报错退出。
-- **没在真机上验证过**。全部测试都跑在自造样本镜像上（`tools/selftest.py` 可复现，14 项），字节层面全对：内核段 sha256 不变、注入的 ko 内容一致、header id 重算后自洽、提取出来的 ko 与原文件逐字节相同。但"字节对"和"能开机"是两件事。
+- **注入器只支持 header v0**。v1/v2 布局不同（多了 recovery_dtbo、dtb 偏移也变），硬做会产出刷了开不了机的包，所以直接报错拒绝。注意 `boot-to-ko.py` 那边是只读解析，v1/v2 都能读 —— 两个工具的边界不一样，别混。`pack-boot-img.py` 同样只支持 v0。
+- **压缩只认 gzip / 未压缩**（纯 Python），lz4、lzma 要调系统命令（`lz4`、`xz`）；本机没装就报错退出。lzma 按 `FORMAT_ALONE`（.lzma）处理，不是 .xz 容器。
+- **没在真机上验证过**。全部测试都跑在自造样本镜像上（`tools/selftest.py` 可复现，22 项），字节层面全对：内核段 sha256 不变、注入的 ko 内容一致、header id 重算后自洽、提取出来的 ko 与原文件逐字节相同。但"字节对"和"能开机"是两件事。
 - **boot-to-ko.py 的配方不是 ko**。它只告诉你该编成什么样，`build.sh` 得你自己配上内核源码去跑。
 - **boot.img 有 AVB 校验的机器**要额外处理，否则改了镜像过不了 verified boot。这个工具不管。
 
@@ -89,3 +91,34 @@ python3 tools/boot-to-ko.py boot.img -o out/
 - 加载失败看 `dmesg | grep -i ksu`，`invalid module format` 就是 vermagic 或 CRC 不对。
 - `init: cannot execve` 说明 insmod 路径写错了，用 `--unpack` 检查 ramdisk 里到底有没有。
 - 卡开机先刷回原 boot.img，别硬试。
+
+## 附：pack-boot-img（Image → boot.img）
+
+和 LKM 无关，但共用一个 bootimg 模块：把新的内核 `Image` 换进 boot.img 的 kernel 段（只在 PC 上换，不碰设备分区），重算 header id。
+
+```bash
+python3 tools/pack-boot-img.py --boot boot.img --kernel arch/arm64/boot/Image --out boot.ksu4k.img
+```
+
+只支持 header v0，v1/v2 拒绝。CI 的 `build-ksu4k-arm64.yml` 里传入 `boot_img_url` 时就是调它产出可刷包。
+
+## 工具链结构（tools/）
+
+```
+tools/
+├── ksu4k/                 实现包（纯标准库）
+│   ├── __init__.py        包版本与说明
+│   ├── errors.py          KsuError / PatcherError（兼容别名）、read_bytes
+│   ├── bootimg.py         header v0/v1/v2 解析、v0 重打包、id 重算
+│   ├── compression.py     ramdisk 压缩格式识别与解压/压缩
+│   ├── cpio.py            cpio newc 读写
+│   ├── vermagic.py        .ko vermagic / 内核版本串
+│   ├── patcher.py         ko → boot.img（lkm-patcher 的实现）
+│   ├── boot2ko.py         boot.img → ko / 配方（boot-to-ko 的实现）
+│   ├── packboot.py        Image → boot.img（pack-boot-img 的实现）
+│   └── cli.py             三个命令行入口
+├── lkm-patcher.py         薄入口
+├── boot-to-ko.py          薄入口
+├── pack-boot-img.py       薄入口
+└── selftest.py            22 项自测
+```
