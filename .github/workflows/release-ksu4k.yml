@@ -19,7 +19,6 @@ permissions:
   contents: write
 
 env:
-  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
   FALLBACK_UPSTREAM: "339c2ac700e71ed2f33067dab137fc5a74b56725"
   PACKAGE_ID: "org.xiaowu152.ksu4k"
   LEGACY_ASSETS: "KSU4K-v0.1.0-debug.apk KSU4K-v0.1.0-patches.zip"
@@ -56,18 +55,15 @@ jobs:
           git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$UPSTREAM" || { echo "::error::取到的不是目标基线"; exit 1; }
           : > /tmp/apply.log
-          for f in $PATCHES; do
-            echo "apply: $f" | tee -a /tmp/apply.log
-            git apply -3 --index -p1 --whitespace=nowarn "$GITHUB_WORKSPACE/patches/$f.patch" >> /tmp/apply.log 2>&1 || {
-              echo "::error::补丁 $f 失败"
-              tail -20 /tmp/apply.log
-              exit 1
-            }
-          done
+          if ! bash "$GITHUB_WORKSPACE/scripts/apply-patches.sh" "$PWD" --3way 2>&1 | tee -a /tmp/apply.log; then
+            echo "::error::补丁应用失败"
+            tail -20 /tmp/apply.log
+            exit 1
+          fi
           grep -q "KSU4K" manager/app/build.gradle.kts || { echo "::error::03 未生效"; exit 1; }
           test -f kernel/include/ksu4k_version.h || { echo "::error::02 未生效"; exit 1; }
           grep -q "① 修补" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt || { echo "::error::04e 未生效"; exit 1; }
-          echo "8 个补丁全部落地"
+          echo "补丁（patches/series 全部）已落地"
 
       - name: 改包名（避开原版 KernelSU）
         run: |
