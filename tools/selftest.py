@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-KSU4K 工具自测。造样本 boot.img，跑一遍注入与 boot-to-ko，逐项断言。
+"""KSU4K 工具链自测。
 
     python3 tools/selftest.py
 
+前半段造样本 boot.img，从命令行跑 lkm-patcher / boot-to-ko / pack-boot-img；
+后半段直接 import tools/ksu4k 包，测 cpio、压缩格式、id 重算这些基础件。
 不依赖任何真实机型镜像，也不依赖 lz4/xz。全过最后打印 ALL OK。
 """
 import gzip
 import hashlib
+import lzma
 import os
 import random
 import shutil
@@ -17,8 +19,14 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PATCHER = os.path.join(HERE, "lkm-patcher.py")
+sys.path.insert(0, HERE)
+
+from ksu4k import bootimg, compression, cpio, vermagic  # noqa: E402
+from ksu4k.errors import KsuError  # noqa: E402
+
+LKM = os.path.join(HERE, "lkm-patcher.py")
 B2K = os.path.join(HERE, "boot-to-ko.py")
+PACK = os.path.join(HERE, "pack-boot-img.py")
 WORK = os.path.join(HERE, ".selftest")
 PAGE = 2048
 
@@ -45,7 +53,7 @@ def cpio_build(files):
     return bytes(out) + b"\x00" * ((-len(out)) % 512)
 
 
-def make_boot(path, with_insmod=False, extra=()):
+def make_boot(path, with_insmod=False, extra=(), kernel=None):
     random.seed(7)
     files = [
         ("init.rc", b"on early-init\n    write /proc/1/oom_score_adj -1000\n", 0o750),
@@ -56,7 +64,8 @@ def make_boot(path, with_insmod=False, extra=()):
         files += [("sbin/insmod", b"\x7fELF-fake-insmod", 0o755)]
     files += list(extra)
     rd = gzip.compress(cpio_build(files), 6)
-    kernel = KV + bytes(random.getrandbits(8) for _ in range(10000))
+    if kernel is None:
+        kernel = KV + bytes(random.getrandbits(8) for _ in range(10000))
 
     h = bytearray(1632)
     h[0:8] = b"ANDROID!"
@@ -73,9 +82,10 @@ def make_boot(path, with_insmod=False, extra=()):
         + rd.ljust(align(len(rd)), b"\x00")).digest()
     with open(path, "wb") as f:
         f.write(img)
+    return kernel, rd
 
 
-def run(args, expect_fail=False, script=PATCHER):
+def run(args, expect_fail=False, script=LKM):
     p = subprocess.run([sys.executable, script] + args,
                        capture_output=True, text=True)
     if expect_fail and p.returncode == 0:
@@ -92,6 +102,9 @@ def main():
     ko = os.path.join(WORK, "ksu.ko")
     with open(ko, "wb") as f:
         f.write(b"vermagic=4.19.325-g9f2c1a SMP preempt mod_unload modversions aarch64\n")
+    ksud = os.path.join(WORK, "ksud")
+    with open(ksud, "wb") as f:
+        f.write(b"\x7fELF-fake-ksud")
 
     print("[1] 造样本镜像")
     make_boot(boot)
@@ -183,6 +196,80 @@ def main():
         f.write(d)
     out = run([v2, "-o", os.path.join(WORK, "o14")], script=B2K)
     assert "v2, page 2048" in out, out
+
+    # ---------------- 包内基础件 ----------------
+    print("[15] cpio：解析后重新序列化，再解析回来内容一致")
+    data = open(boot, "rb").read()
+    _k, rd_raw, _s = bootimg.slice_segments(data, bootimg.parse_header(data))
+    rd_flat = gzip.decompress(rd_raw)
+    e1, trailer = cpio.parse(rd_flat)
+    again = cpio.serialize(e1)
+    e2, _ = cpio.parse(again)
+    assert [(e.name, e.mode, e.data) for e in e1] == [(e.name, e.mode, e.data) for e in e2]
+    assert rd_flat[trailer:trailer + 6] == b"070701"
+
+    print("[16] compression：魔数识别与 gz/lzma 往返")
+    assert compression.detect(gzip.compress(b"x")) == "gz"
+    assert compression.detect(lzma.compress(b"x", format=lzma.FORMAT_ALONE)) == "lzma"
+    assert compression.detect(lzma.compress(b"x")) == "xz"
+    assert compression.detect(b"070701" + b"0" * 10) == "cpio"
+    assert compression.detect(b"\x00\x00\x00\x00") == "unknown"
+    assert compression.decompress(compression.compress(b"hello" * 100, "gz"), "gz") == b"hello" * 100
+    assert compression.decompress(compression.compress(b"hello" * 100, "lzma"), "lzma") == b"hello" * 100
+    assert compression.decompress(b"raw-cpio", "cpio") == b"raw-cpio"
+    try:
+        compression.decompress(b"junk", "unknown")
+        raise AssertionError("unknown 格式应该报错")
+    except KsuError:
+        pass
+
+    print("[17] bootimg.compute_id 与手工 SHA-1 一致")
+    k, r = b"kernel-bytes", b"ramdisk-bytes"
+    expect = hashlib.sha1(
+        k.ljust(align(len(k)), b"\x00") + r.ljust(align(len(r)), b"\x00")).digest()
+    assert bootimg.compute_id(k, r, b"", PAGE) == expect
+
+    print("[18] --ksud 也要注进去")
+    out = run([boot, os.path.join(WORK, "boot-ksud.img"), "--ko", ko, "--ksud", ksud])
+    assert "ksu4k/ksud" in out, out
+    rd2 = os.path.join(WORK, "rd2")
+    run([os.path.join(WORK, "boot-ksud.img"), "--unpack", rd2])
+    assert open(os.path.join(rd2, "ksu4k", "ksud"), "rb").read() == open(ksud, "rb").read()
+
+    print("[19] boot-to-ko --recipe：镜像里明明有 ko，也只出配方、不提取")
+    o19 = os.path.join(WORK, "o19")
+    out = run([withko, "-o", o19, "--recipe"], script=B2K)
+    assert os.path.exists(os.path.join(o19, "build-recipe", "build.sh")), out
+    assert not os.path.exists(os.path.join(o19, "ksu.ko")), "--recipe 不该提取 ko"
+
+    print("[20] boot-to-ko --extract：没有 ko 时退出码应为 1")
+    p = subprocess.run([sys.executable, B2K, plain, "-o", os.path.join(WORK, "o20"), "--extract"],
+                       capture_output=True, text=True)
+    assert p.returncode == 1, "退出码应为 1，实际 %d" % p.returncode
+
+    print("[21] pack-boot-img：换内核段、ramdisk 不动、id 自洽")
+    newk = KV + b"NEW-KERNEL" * 1500
+    packed = os.path.join(WORK, "boot-packed.img")
+    newk_path = os.path.join(WORK, "newk")
+    with open(newk_path, "wb") as f:
+        f.write(newk)
+    out = run(["--boot", boot, "--kernel", newk_path, "--out", packed], script=PACK)
+    assert "kernel         :" in out, out
+    assert "id 一致        : 是" in run([packed, "--inspect"])
+    img = open(packed, "rb").read()
+    assert img[PAGE:PAGE + len(newk)] == newk
+    # ramdisk 段必须与原来逐字节一致
+    orig = open(boot, "rb").read()
+    oh = bootimg.parse_header(orig)
+    _ok, orig_rd, _os = bootimg.slice_segments(orig, oh)
+    new_off = PAGE + align(len(newk))
+    assert img[new_off:new_off + len(orig_rd)] == orig_rd
+
+    print("[22] vermagic 读取")
+    assert vermagic.read_ko_vermagic(open(ko, "rb").read()).startswith("4.19.325-g9f2c1a ")
+    assert vermagic.read_ko_vermagic(b"no marker here") is None
+    vi = vermagic.kernel_version(KV + b" tail")
+    assert vi and vi[0] == "4.19.325-g9f2c1a"
 
     shutil.rmtree(WORK, ignore_errors=True)
     print("\nALL OK")
