@@ -94,8 +94,7 @@ jobs:
           fi
           echo "upstream HEAD: $(git rev-parse HEAD)"
           test "$(git rev-parse HEAD)" = "$UPSTREAM" || echo "::warning::HEAD 与锁定 commit 不一致"
-          git apply -p1 --whitespace=nowarn ../patches/01-new-files.patch
-          git apply -p1 --whitespace=nowarn ../patches/02-modify.patch
+          bash ../scripts/apply-patches.sh "$PWD" --kernel-only
           echo "打补丁后关键文件："
           ls kernel/hook/ksu4k/ kernel/include/compat4x/linux/ kernel/selinux/rules_4x_stub.c
 
@@ -194,7 +193,7 @@ jobs:
           fi
           if [ -n "$BOOT_URL" ]; then
             curl -fL --retry 3 -o boot.img "$BOOT_URL"
-            bash scripts/pack-boot-img.sh --boot boot.img \
+            python3 tools/pack-boot-img.py --boot boot.img \
                  --kernel "out/Image-${KVER}" --out "out/boot.ksu4k-${KVER}.img"
           fi
           ls -lh out
