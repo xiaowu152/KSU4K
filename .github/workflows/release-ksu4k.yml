@@ -92,6 +92,23 @@ jobs:
           }
           ls -lh app/build/outputs/apk/debug/*.apk
 
+      - name: 校验 APK 包名与 JNI 类名（防启动闪退回归）
+        run: |
+          set -euo pipefail
+          APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
+          A2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort | tail -1)
+          "$A2" dump badging "$APK" | grep -q "package: name='$PACKAGE_ID'" || { echo "::error::APK 的 applicationId 不是 $PACKAGE_ID"; exit 1; }
+          python3 - "$APK" <<'PY'
+          import sys, zipfile, re
+          z = zipfile.ZipFile(sys.argv[1])
+          dex = b''.join(z.read(n) for n in z.namelist() if re.fullmatch(r'classes[0-9]*\.dex', n))
+          so = z.read('lib/arm64-v8a/libkernelsu.so')
+          assert b'Lme/weishu/kernelsu/Natives;' in dex, 'dex 里 Natives 不在 me/weishu/kernelsu 包下，启动会 UnsatisfiedLinkError'
+          assert b'Lorg/xiaowu152/ksu4k/Natives;' not in dex, 'dex 里出现了 org/xiaowu152/ksu4k/Natives，说明源码包被搬过'
+          assert b'Java_me_weishu_kernelsu_Natives_getVersion' in so, 'libkernelsu.so 缺 me_weishu_kernelsu 的 JNI 符号'
+          print('APK 校验通过：Natives 在 me/weishu/kernelsu，JNI 符号匹配')
+          PY
+
       - name: 重签（keystore 只从 Secrets 读，没有就出未签名包）
         env:
           KEYSTORE_B64: ${{ secrets.KSU4K_KEYSTORE_B64 }}
