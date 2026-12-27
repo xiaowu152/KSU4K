@@ -1,0 +1,237 @@
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt
+index 183a90f..34b3aae 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt
+@@ -129,11 +129,6 @@ fun HomePagerMaterial(
+             if (state.showRootWarning) {
+                 WarningCard(stringResource(id = R.string.grant_root_failed))
+             }
+-            WarningCard(
+-                message = "KSU4K：Patch boot.img（4.x 专用，替换内核段）",
+-                level = WarningLevel.Notice,
+-                onClick = actions.onBootPatchClick,
+-            )
+             StatusCard(
+                 state = state,
+                 actions = actions,
+@@ -204,6 +199,8 @@ private fun StatusCard(
+     Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
+         val ksuActive = state.ksuVersion != null
+         val notInstalled = !ksuActive && state.kernelVersion.isGKI()
++        // 非 GKI（4.x）且内核侧没生效：上游只会说一句“不支持”，这里是 KSU4K 唯一的入口。
++        val unsupported = !ksuActive && !notInstalled
+ 
+         val containerColor = if (ksuActive) {
+             MaterialTheme.colorScheme.secondaryContainer
+@@ -220,12 +217,12 @@ private fun StatusCard(
+         val statusTitle = when {
+             ksuActive -> stringResource(R.string.home_working)
+             notInstalled -> stringResource(R.string.home_not_installed)
+-            else -> stringResource(R.string.home_unsupported)
++            else -> "不支持：4.x 内核"
+         }
+         val statusSummary = when {
+             ksuActive -> stringResource(R.string.home_working_version, "${state.ksuVersion}-${state.kernelUAPIVersion}")
+             notInstalled -> stringResource(R.string.home_click_to_install)
+-            else -> stringResource(R.string.home_unsupported_reason)
++            else -> "上游只支持 GKI。点这里用 KSU4K 修补 boot.img（替换内核段），不用重刷固件。"
+         }
+         val workingMode = if (ksuActive) {
+             when (state.lkmMode) {
+@@ -263,7 +260,9 @@ private fun StatusCard(
+             contentColor = contentColor,
+             shape = MaterialTheme.shapes.large,
+             onClick = {
+-                if (!state.isLateLoadMode) {
++                if (unsupported) {
++                    actions.onBootPatchClick()
++                } else if (!state.isLateLoadMode) {
+                     actions.onInstallClick()
+                 }
+             }
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt
+index 6a957b6..0ed93ae 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt
+@@ -163,11 +163,6 @@ fun HomePagerMiuix(
+                         if (state.showRootWarning) {
+                             WarningCard(stringResource(id = R.string.grant_root_failed))
+                         }
+-                        WarningCard(
+-                            message = "KSU4K：Patch boot.img（4.x 专用，替换内核段）",
+-                            level = WarningLevel.Notice,
+-                            onClick = actions.onBootPatchClick,
+-                        )
+                         StatusCard(
+                             state = state,
+                             actions = actions,
+@@ -411,18 +406,15 @@ private fun StatusCard(
+             }
+ 
+             else -> {
++                // 非 GKI：上游这张卡原来点了是去用不了的安装页，现在直接进 KSU4K 修补流程。
+                 Card(
+-                    onClick = {
+-                        if (!state.isLateLoadMode) {
+-                            actions.onInstallClick()
+-                        }
+-                    },
+-                    showIndication = !state.isLateLoadMode,
++                    onClick = { actions.onBootPatchClick() },
++                    showIndication = true,
+                     pressFeedbackType = PressFeedbackType.Tilt
+                 ) {
+                     BasicComponent(
+-                        title = stringResource(R.string.home_unsupported),
+-                        summary = stringResource(R.string.home_unsupported_reason),
++                        title = "不支持：4.x 内核",
++                        summary = "上游只支持 GKI。点这里用 KSU4K 修补 boot.img（替换内核段），不用重刷固件。",
+                         startAction = {
+                             Icon(
+                                 Icons.Rounded.ErrorOutline,
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/install/InstallScreen.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/install/InstallScreen.kt
+index 1e622a9..0054ca7 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/install/InstallScreen.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/install/InstallScreen.kt
+@@ -75,7 +75,8 @@ fun InstallScreen() {
+     val isGkiDevice by produceState(initialValue = false) { value = getKernelVersion().isGKI() }
+ 
+     val selectFileTip = stringResource(id = R.string.select_file_tip, defaultPartition)
+-    val selectFileTipNoGki = stringResource(id = R.string.select_file_tip_nogki)
++    // 上游这句「请选择 GKI 镜像」在 4.x 上是死胡同，直接改成指回 KSU4K 的修补入口。
++    val selectFileTipNoGki = "这里是上游的 GKI 流程，4.x 用不了。回首页点「不支持：4.x 内核」那张卡，走 KSU4K 修补。"
+     val downloadFileMsg = stringResource(id = R.string.download_dialog_msg)
+     val installMethodOptions = remember(rootAvailable, isAbDevice, isGkiDevice, selectFileTip, selectFileTipNoGki, downloadFileMsg) {
+         buildList {
+diff --git a/manager/app/src/main/java/me/weishu/kernelsu/ui/util/Downloader.kt b/manager/app/src/main/java/me/weishu/kernelsu/ui/util/Downloader.kt
+index a93a64c..9f1645b 100644
+--- a/manager/app/src/main/java/me/weishu/kernelsu/ui/util/Downloader.kt
++++ b/manager/app/src/main/java/me/weishu/kernelsu/ui/util/Downloader.kt
+@@ -51,9 +51,28 @@ internal suspend fun isDownloadAvailable(uri: Uri): Boolean = withContext(Dispat
+     }.getOrDefault(false)
+ }
+ 
++/** KSU4K 自己的发布仓库。管理器只认这里的 release，不再去查 tiann/KernelSU。 */
++private const val KSU4K_OWNER = "xiaowu152"
++private const val KSU4K_REPO = "KSU4K"
++
++/**
++ * 把 tag 转成 versionCode，必须和 manager/build.gradle.kts 里的 getVersionCode() 同一公式：
++ * major.minor.patch -> 30000000 + major*10000 + minor*100 + patch
++ */
++internal fun ksu4kVersionCode(tag: String): Int {
++    val core = tag.trim().removePrefix("v").substringBefore('-')
++    if (core.isEmpty()) return 0
++    val parts = core.split('.').map { it.toIntOrNull() ?: return 0 }
++    if (parts.isEmpty()) return 0
++    return 30_000_000 +
++        parts.getOrElse(0) { 0 } * 10_000 +
++        parts.getOrElse(1) { 0 } * 100 +
++        parts.getOrElse(2) { 0 }
++}
++
+ fun checkNewVersion(): LatestVersionInfo {
+     if (!isNetworkAvailable(ksuApp)) return LatestVersionInfo()
+-    val url = "https://api.github.com/repos/tiann/KernelSU/releases/latest"
++    val url = "https://api.github.com/repos/$KSU4K_OWNER/$KSU4K_REPO/releases/latest"
+     // default null value if failed
+     val defaultValue = LatestVersionInfo()
+     runCatching {
+@@ -64,29 +83,48 @@ fun checkNewVersion(): LatestVersionInfo {
+                 }
+                 val body = response.body.string()
+                 val json = org.json.JSONObject(body)
++                if (json.optBoolean("draft") || json.optBoolean("prerelease")) {
++                    return defaultValue
++                }
++                val tag = json.optString("tag_name")
++                val versionCode = ksu4kVersionCode(tag)
++                if (versionCode <= 0) {
++                    return defaultValue
++                }
+                 val changelog = json.optString("body")
+ 
++                // 优先精确匹配本次发版的资产名 KSU4K-<tag>.apk，其次退到任意非 unsigned/debug 的 apk。
++                var exact = ""
++                var fallback = ""
+                 val assets = json.getJSONArray("assets")
+                 for (i in 0 until assets.length()) {
+                     val asset = assets.getJSONObject(i)
+                     val name = asset.getString("name")
+-                    if (!name.endsWith(".apk")) {
++                    if (!name.endsWith(".apk", ignoreCase = true)) {
++                        continue
++                    }
++                    val lower = name.lowercase()
++                    if (lower.contains("unsigned") || lower.contains("debug")) {
+                         continue
+                     }
+-
+-                    val regex = Regex("v(.+?)_(\\d+)-")
+-                    val matchResult = regex.find(name) ?: continue
+-                    matchResult.groupValues[1]
+-                    val versionCode = matchResult.groupValues[2].toInt()
+                     val downloadUrl = asset.getString("browser_download_url")
+-
+-                    return LatestVersionInfo(
+-                        versionCode,
+-                        downloadUrl,
+-                        changelog
+-                    )
++                    if (name.equals("$KSU4K_REPO-$tag.apk", ignoreCase = true)) {
++                        exact = downloadUrl
++                        break
++                    }
++                    if (fallback.isEmpty()) {
++                        fallback = downloadUrl
++                    }
+                 }
+-
++                val downloadUrl = exact.ifEmpty { fallback }
++                if (downloadUrl.isEmpty()) {
++                    return defaultValue
++                }
++                return LatestVersionInfo(
++                    versionCode,
++                    downloadUrl,
++                    changelog
++                )
+             }
+     }
+     return defaultValue
+diff --git a/manager/build.gradle.kts b/manager/build.gradle.kts
+index 0e1db37..d205a43 100644
+--- a/manager/build.gradle.kts
++++ b/manager/build.gradle.kts
+@@ -15,21 +15,20 @@ extra["androidTargetCompatibility"] = JavaVersion.VERSION_21
+ extra["managerVersionCode"] = getVersionCode()
+ extra["managerVersionName"] = getVersionName()
+ 
+-fun getGitCommitCount(): Int {
+-    val process = Runtime.getRuntime().exec(arrayOf("git", "rev-list", "--count", "HEAD"))
+-    return process.inputStream.bufferedReader().use { it.readText().trim().toInt() }
+-}
+-
+-fun getGitDescribe(): String {
+-    val process = Runtime.getRuntime().exec(arrayOf("git", "describe", "--tags", "--always"))
+-    return process.inputStream.bufferedReader().use { it.readText().trim() }
++// KSU4K 的版本号来自仓库根目录的 VERSION 文件，由 CI 通过 -PKSU4K_VERSION 传进来。
++// 不再用上游的「30000 + git 提交数 / git describe」，那个值随基线漂移、和发布 tag 没有任何关系。
++fun getKsu4kVersion(): String {
++    val raw = (findProperty("KSU4K_VERSION") ?: System.getenv("KSU4K_VERSION") ?: "0.0.0").toString()
++    return raw.trim().removePrefix("v").ifEmpty { "0.0.0" }
+ }
+ 
+ fun getVersionCode(): Int {
+-    val commitCount = getGitCommitCount()
+-    return 30000 + commitCount
++    // major.minor.patch -> 30000000 + major*10000 + minor*100 + patch
++    // 0.2.0 -> 30000200，永远大于上游那套 30000+ 的值，覆盖安装不会降级失败。
++    val parts = getKsu4kVersion().substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
++    return 30_000_000 + parts.getOrElse(0) { 0 } * 10_000 + parts.getOrElse(1) { 0 } * 100 + parts.getOrElse(2) { 0 }
+ }
+ 
+ fun getVersionName(): String {
+-    return getGitDescribe()
++    return getKsu4kVersion()
+ }

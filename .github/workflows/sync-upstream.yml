@@ -25,7 +25,7 @@ concurrency:
 
 env:
   # 必须与 patches/series 一致（series 是唯一来源；本 workflow 的 marker 检查按名字硬编码，所以这里只做一致性校验用）
-  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install"
+  PATCHES: "01-new-files 02-modify 03-manager-name-KSU4K 04a-manager-bootpatch-ui 04b-manager-bootpatch-code 04c-manager-read-device-boot 04d-manager-direct-install 04e-manager-split-patch-install 04f-manager-own-entry-and-updates"
 
 jobs:
   sync:
@@ -94,6 +94,7 @@ jobs:
               04c-manager-read-device-boot)    grep -q "bootdevice/by-name" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt ;;
               04d-manager-direct-install)      grep -q "直接安装" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt ;;
               04e-manager-split-patch-install) grep -q "① 修补" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt ;;
+              04f-manager-own-entry-and-updates) grep -q "KSU4K_OWNER" manager/app/src/main/java/me/weishu/kernelsu/ui/util/Downloader.kt ;;
               *) return 1 ;;
             esac
           }
