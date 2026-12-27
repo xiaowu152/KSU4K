@@ -23,6 +23,7 @@ KSU4K 的源码不是一份独立工程，而是「上游 KernelSU + 一组补�
 | `04c-manager-read-device-boot.patch` | 从本机 boot/init_boot 分区读镜像 |
 | `04d-manager-direct-install.patch` | 「直接安装」写回分区 / 「修补」出文件 |
 | `04e-manager-split-patch-install.patch` | 页面拆成「① 修补 / ② 直接安装」两个入口 |
+| `04f-manager-own-entry-and-updates.patch` | 首页「不支持：4.x 内核」卡片直接进修补流程（删掉另加的入口卡）；版本号改读 `VERSION`；在线更新检查指向自家 Release |
 
 应用顺序以 `patches/series` 为准（单一来源），脚本和 workflow 都从那里读。
 

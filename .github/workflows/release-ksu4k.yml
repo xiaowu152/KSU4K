@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag"
+        description: "Release tag（必须与仓库根 VERSION 一致）"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0"
   push:
     branches: [main]
     paths:
@@ -21,7 +21,7 @@ permissions:
 env:
   FALLBACK_UPSTREAM: "339c2ac700e71ed2f33067dab137fc5a74b56725"
   PACKAGE_ID: "org.xiaowu152.ksu4k"
-  LEGACY_ASSETS: "KSU4K-v0.1.0-debug.apk KSU4K-v0.1.0-patches.zip"
+  LEGACY_ASSETS: "KSU4K-v0.1.0-unsigned.apk KSU4K-v0.1.0-debug.apk KSU4K-v0.1.0-patches.zip"
   REVOKED_CERT: "C6BE2CDEDEFE5856AF13E27CB5624B3434F0D7C05852F6FFBED6F58DB474D735"
 
 jobs:
@@ -30,6 +30,20 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: 读 VERSION（版本号唯一来源）
+        run: |
+          set -euo pipefail
+          VER=$(head -1 VERSION | tr -d '[:space:]')
+          TAG="${{ inputs.tag }}"
+          [ -n "$TAG" ] || TAG="v$VER"   # push 触发时没有 input，按 VERSION 走
+          if [ "v$VER" != "$TAG" ]; then
+            echo "::error::VERSION 是 $VER，但 release tag 是 $TAG；改 VERSION 或改 tag，别让包名和版本号对不上"
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "KSU4K_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "版本：$VER（versionCode 由 gradle 按同一公式算：30000000 + major*10000 + minor*100 + patch）"
 
       - name: 确保 LICENSE 存在
         run: |
@@ -63,6 +77,8 @@ jobs:
           grep -q "KSU4K" manager/app/build.gradle.kts || { echo "::error::03 未生效"; exit 1; }
           test -f kernel/include/ksu4k_version.h || { echo "::error::02 未生效"; exit 1; }
           grep -q "① 修补" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/bootpatch/BootPatchScreen.kt || { echo "::error::04e 未生效"; exit 1; }
+          grep -q "KSU4K_OWNER" manager/app/src/main/java/me/weishu/kernelsu/ui/util/Downloader.kt || { echo "::error::04f 未生效（更新检查没指向自家 Release）"; exit 1; }
+          grep -q "不支持：4.x 内核" manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt || { echo "::error::04f 未生效（首页不支持卡片没接修补入口）"; exit 1; }
           echo "补丁（patches/series 全部）已落地"
 
       - name: 改包名（避开原版 KernelSU）
@@ -85,7 +101,7 @@ jobs:
           cd ksu/manager
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew --no-daemon -q assembleDebug > /tmp/g.log 2>&1 || {
+          ./gradlew --no-daemon -q -PKSU4K_VERSION="$KSU4K_VERSION" assembleDebug > /tmp/g.log 2>&1 || {
             grep -nE 'e: |error:|FAILURE|What went wrong' /tmp/g.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
             tail -40 /tmp/g.log
             exit 1
@@ -97,7 +113,11 @@ jobs:
           set -euo pipefail
           APK=$(ls ksu/manager/app/build/outputs/apk/debug/*.apk | head -1)
           A2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort | tail -1)
-          "$A2" dump badging "$APK" | grep -q "package: name='$PACKAGE_ID'" || { echo "::error::APK 的 applicationId 不是 $PACKAGE_ID"; exit 1; }
+          BADGING=$("$A2" dump badging "$APK")
+          echo "$BADGING" | grep -q "package: name='$PACKAGE_ID'" || { echo "::error::APK 的 applicationId 不是 $PACKAGE_ID"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='$KSU4K_VERSION'" || { echo "::error::APK 的 versionName 不是 $KSU4K_VERSION（没传 -PKSU4K_VERSION？）"; exit 1; }
+          EXPECTED_CODE=$((30000000 + $(echo "$KSU4K_VERSION" | cut -d. -f1) * 10000 + $(echo "$KSU4K_VERSION" | cut -d. -f2) * 100 + $(echo "$KSU4K_VERSION" | cut -d. -f3)))
+          echo "$BADGING" | grep -q "versionCode='$EXPECTED_CODE'" || { echo "::error::APK 的 versionCode 不是 $EXPECTED_CODE"; exit 1; }
           python3 - "$APK" <<'PY'
           import sys, zipfile, re
           z = zipfile.ZipFile(sys.argv[1])
@@ -143,7 +163,6 @@ jobs:
       - name: 整理产物
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || 'v0.1.0' }}"
           if [ "${SIGNED}" = "true" ]; then
             APKNAME="KSU4K-${TAG}.apk"
           else
@@ -162,7 +181,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || 'v0.1.0' }}"
           sha256sum "$APKNAME" "/tmp/KSU4K-${TAG}-source.tar.gz" | tee "SHA256SUMS-${TAG}.txt"
           NOTES=/tmp/notes.md
           if [ "${SIGNED}" = "true" ]; then
@@ -177,6 +195,7 @@ jobs:
             echo "- \`SHA256SUMS-${TAG}.txt\` —— 校验和"
             echo ""
             echo "## 管理器怎么用"
+            echo "- 首页那张「不支持：4.x 内核」的卡，点进去就是 KSU4K 的修补流程（不再跳上游那个 GKI 安装页）"
             echo "- **修补**（还没 root）：选备份出来的 boot.img / init_boot.img → 选 KSU4K 的 Image → 生成新镜像 → fastboot 刷"
             echo "- **直接安装**（已 root）：自动读本机 boot 分区、换内核、写回，重启生效"
             echo ""

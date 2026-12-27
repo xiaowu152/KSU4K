@@ -20,6 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 读 VERSION
+        run: echo "KSU4K_VERSION=$(head -1 VERSION | tr -d '[:space:]')" >> "$GITHUB_ENV"
+
       - name: 取上游 + 打管理器补丁
         run: |
           set -euo pipefail
@@ -49,7 +52,7 @@ jobs:
           cd ksu/manager
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew --no-daemon -q assembleDebug > /tmp/gradle.log 2>&1 || {
+          ./gradlew --no-daemon -q -PKSU4K_VERSION="$KSU4K_VERSION" assembleDebug > /tmp/gradle.log 2>&1 || {
             grep -nE 'e: |error:|FAILURE|What went wrong' /tmp/gradle.log | head -50 | while IFS= read -r l; do echo "::error::$l"; done
             tail -50 /tmp/gradle.log
             exit 1
