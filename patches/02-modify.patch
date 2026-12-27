@@ -1,9 +1,40 @@
+diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
+index c11eb9d..92f0574 100644
+--- a/kernel/hook/syscall_hook_manager.c
++++ b/kernel/hook/syscall_hook_manager.c
+@@ -92,7 +92,7 @@ static struct kretprobe *syscall_regfunc_rp = NULL;
+ static struct kretprobe *syscall_unregfunc_rp = NULL;
+ #endif
+ 
+-#ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
++#if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
+ // sys_enter handler: redirect hooked syscalls to the dispatcher
+ static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
+ {
+@@ -142,7 +142,7 @@ void __init ksu_syscall_hook_manager_init(void)
+     ksu_register_syscall_hook(__NR_newfstatat, ksu_hook_newfstatat);
+     ksu_register_syscall_hook(__NR_faccessat, ksu_hook_faccessat);
+ 
+-#ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
++#if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
+     ret = register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN);
+ #ifndef CONFIG_KRETPROBES
+     ksu_mark_running_process_locked();
+@@ -161,7 +161,7 @@ void __init ksu_syscall_hook_manager_init(void)
+ void __exit ksu_syscall_hook_manager_exit(void)
+ {
+     pr_info("hook_manager: ksu_hook_manager_exit called\n");
+-#ifdef CONFIG_HAVE_SYSCALL_TRACEPOINTS
++#if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
+     unregister_trace_sys_enter(ksu_sys_enter_handler, NULL);
+     tracepoint_synchronize_unregister();
+     pr_info("hook_manager: sys_enter tracepoint unregistered\n");
 diff --git a/kernel/include/ksu4k_version.h b/kernel/include/ksu4k_version.h
 new file mode 100644
-index 0000000..e21a4d7
+index 0000000..84838d2
 --- /dev/null
 +++ b/kernel/include/ksu4k_version.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,143 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * KSU4K: 4.x 版本守卫与兼容宏
@@ -50,9 +81,12 @@ index 0000000..e21a4d7
 +#endif
 +
 +/*
-+ * untagged_addr 是 5.x 引入的（arm64 TBI / x86 LAM）。
-+ * 4.x 的用户地址不带 tag，恒等即可。
++ * untagged_addr：4.19 的 arm64 自己就有（arch/arm64/include/asm/uaccess.h），
++ * 4.9/4.14 和 x86 没有。之前是无条件 #ifndef 兜底，但强制包含发生在 asm/uaccess.h
++ * 之前，于是 4.19 arm64 上两边各定义一次，37 个编译单元刷 "untagged_addr redefined"。
++ * 先把 uaccess 头拉进来，再决定要不要兜底。
 + */
++#include <linux/uaccess.h>
 +#ifndef untagged_addr
 +#define untagged_addr(addr) ((unsigned long)(addr))
 +#endif
