@@ -11,6 +11,9 @@ name: build-ksu4k-arm64
 #  4. 每个 step 加 ERR trap，把失败行号与命令作为 annotation 输出（无需登录即可在 run 页面看到）。
 #     编译失败时把真实错误行逐条以 ::error:: 抛出，避免“要登录才能看日志”。
 #  5. 默认只编 drivers/kernelsu/ 快验（几分钟），完整 Image 用开关控制（40~70 分钟）。
+#  6. 配置补全：SECURITY_SELINUX 要连 SECURITY_NETWORK 一起开（否则 flask.h 不生成），
+#     sys_enter tracepoint 要 FTRACE/TRACING 开出 TRACEPOINTS；先编 security/selinux/ 再编 kernelsu；
+#     内核侧带上 KSU_PACKAGE_NAME / KSU_EXPECTED_SIZE / KSU_EXPECTED_HASH，和发出去的管理器对上。
 
 on:
   workflow_dispatch:
@@ -44,6 +47,11 @@ concurrency:
 
 env:
   UPSTREAM: 339c2ac700e71ed2f33067dab137fc5a74b56725
+  # 内核侧认管理器，靠的是这两样：包名 + 签名证书。必须和 release-ksu4k 发出去的包一致
+  KSU_PACKAGE_NAME: org.xiaowu152.ksu4k
+  KSU_EXPECTED_SIZE: "0x307"
+  # 必须小写：apk_sign.c 里是 bin2hex() 之后直接 strcmp，大小写敏感
+  KSU_EXPECTED_HASH: f73de64fb5c8c08b94ded02ae7e9c47939155db5a493b6980425b9f17b98669a
   KVER: ${{ inputs.kernel_version || '4.19.325' }}
   FULL_IMAGE: ${{ inputs.build_full_image || 'false' }}
   BOOT_URL: ${{ inputs.boot_img_url || '' }}
@@ -62,6 +70,7 @@ jobs:
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           echo "KVER=[$KVER] FULL_IMAGE=[$FULL_IMAGE] BOOT_URL=[$BOOT_URL]"
+          echo "KSU_PACKAGE_NAME=[$KSU_PACKAGE_NAME] SIZE=[$KSU_EXPECTED_SIZE] HASH=[$KSU_EXPECTED_HASH]"
           case "$KVER" in
             4.9.*|4.14.*|4.19.*) echo "ok: $KVER" ;;
             *) echo "::error::KVER 非法: [$KVER]"; exit 1 ;;
@@ -145,13 +154,22 @@ jobs:
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd "$KDIR"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-          ./scripts/config -e KSU4K -e KPROBES -e KALLSYMS -e KALLSYMS_ALL \
-                           -e SECURITY -e SECURITY_SELINUX -e OVERLAY_FS -e EXT4_FS
+          # 配置踩过的坑（都真挂在 CI 上过）：
+          #  * SECURITY_SELINUX 依赖 SECURITY_NETWORK/AUDIT/NET/INET。只写 -e SECURITY_SELINUX
+          #    会被 olddefconfig 悄悄丢掉，flask.h 不生成 -> avc.h: fatal error: flask.h
+          #  * 4.19 的 register_trace_prio_sys_enter 只有开了 TRACEPOINTS 才有，而 TRACEPOINTS
+          #    由 TRACING/FTRACE select -> 不开就 implicit declaration 挂在 syscall_hook_manager.c
+          ./scripts/config -e KSU4K -e KPROBES -e KRETPROBES -e KALLSYMS -e KALLSYMS_ALL \
+                           -e SECURITY -e SECURITY_NETWORK -e AUDIT -e SECURITY_SELINUX \
+                           -e FTRACE -e TRACING -e OVERLAY_FS -e EXT4_FS
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           echo "--- KSU 相关配置 ---"
-          grep -E '^CONFIG_(KSU|KSU4K|KPROBES|KALLSYMS)' .config || true
+          grep -E '^CONFIG_(KSU|KSU4K|KPROBES|KRETPROBES|KALLSYMS|SECURITY_SELINUX|TRACEPOINTS|TRACING)' .config || true
           test -f .config
           grep -qx 'CONFIG_KSU4K=y' .config || { echo "::error::CONFIG_KSU4K 未生效"; exit 1; }
+          grep -qx 'CONFIG_SECURITY_SELINUX=y' .config || { echo "::error::CONFIG_SECURITY_SELINUX 没开成（缺 SECURITY_NETWORK？）"; exit 1; }
+          grep -qx 'CONFIG_TRACEPOINTS=y' .config || { echo "::error::CONFIG_TRACEPOINTS 没开成（缺 FTRACE/TRACING？）"; exit 1; }
+          grep -qx 'CONFIG_KPROBES=y' .config || { echo "::error::CONFIG_KPROBES 没开成"; exit 1; }
           grep -qx 'CONFIG_KSU=m' .config && { echo "::error::KSU 被选成模块，4.x 不支持 LKM"; exit 1; } || true
 
       - name: 编译 KSU 子目录（快验）
@@ -159,6 +177,19 @@ jobs:
           set -euo pipefail
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           cd "$KDIR"
+          # 只编 drivers/kernelsu/ 时 kbuild 不会顺带编 security/selinux/，
+          # flask.h / av_permissions.h 是那边 genheaders 现生成的。全量 Image 按目录顺序会自动编，
+          # 快验这里必须自己先生成一次。
+          if ! make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+               security/selinux/ > /tmp/sel-build.log 2>&1 ; then
+            echo "::error::security/selinux 预编失败（flask.h 生成不出来）："
+            grep -nE 'error:|\*\*\*|Error [0-9]|No rule' /tmp/sel-build.log | head -20 | while IFS= read -r l; do
+              echo "::error::$l"
+            done
+            tail -20 /tmp/sel-build.log
+            exit 1
+          fi
+          test -f security/selinux/flask.h || { echo "::error::security/selinux/flask.h 不存在"; exit 1; }
           if ! make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
                drivers/kernelsu/ > /tmp/ksu-build.log 2>&1 ; then
             echo "::error::KSU 编译失败，关键错误行："
@@ -168,8 +199,12 @@ jobs:
             tail -30 /tmp/ksu-build.log
             exit 1
           fi
-          test -f drivers/kernelsu/kernelsu.o
-          ls -lh drivers/kernelsu/*.o | tail -30
+          # 4.19 的 kbuild 产物是 built-in.a（thin archive）+ 各个 .o，不会单独链出 kernelsu.o
+          test -f drivers/kernelsu/built-in.a
+          ar t drivers/kernelsu/built-in.a | tee /tmp/ksu-objs.txt
+          grep -q 'kernelsu/core/init.o' /tmp/ksu-objs.txt || { echo "::error::built-in.a 里没有 core/init.o"; exit 1; }
+          grep -q 'kernelsu/selinux/selinux.o' /tmp/ksu-objs.txt || { echo "::error::built-in.a 里没有 selinux/selinux.o"; exit 1; }
+          echo "KSU 子目录编译通过：$(wc -l < /tmp/ksu-objs.txt) 个目标文件"
 
       - name: 编译完整 Image
         if: env.FULL_IMAGE == 'true'
@@ -186,6 +221,7 @@ jobs:
           trap 'rc=$?; echo "::error::LINE=$LINENO CMD=[$BASH_COMMAND] RC=$rc"' ERR
           mkdir -p out
           cp /tmp/ksu-build.log "out/build-log-${KVER}.txt"
+          [ -f /tmp/sel-build.log ] && cp /tmp/sel-build.log "out/sel-build-log-${KVER}.txt" || true
           cp "$KDIR/.config" "out/config-${KVER}"
           if [ -f "$KDIR/arch/arm64/boot/Image" ]; then
             cp "$KDIR/arch/arm64/boot/Image" "out/Image-${KVER}"
