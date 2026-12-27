@@ -10,6 +10,7 @@
 #   又不用碰 JNI。
 #
 # 用法: rename-package.sh <manager目录> [新 applicationId] [旧 applicationId]
+# 回归记录：2026-12-25 的 v0.1.0 就是因为连源码包一起搬了，装上一点开就闪退。
 set -euo pipefail
 
 DIR="${1:?需要 manager 目录}"
